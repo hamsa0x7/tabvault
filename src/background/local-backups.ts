@@ -190,7 +190,7 @@ export async function writeLocalBackup(): Promise<{ files: number; sessions: num
     const settings = await getSettings();
     const snaps = [...(await getAllSnapshots())].sort((a, b) => b.t - a.t);
     const cols = await getAllCollections();
-    const folder = (settings.localBackupFolder || "TabVault").replace(/[\\/:*?"<>|]/g, "_");
+    const folder = (settings.localBackupFolder || "Kibo").replace(/[\\/:*?"<>|]/g, "_");
     const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-");
 
     if (settings.localBackupIndividual) {
@@ -206,7 +206,7 @@ export async function writeLocalBackup(): Promise<{ files: number; sessions: num
 
     const payload = JSON.stringify(
       {
-        format: "tabvault",
+        format: "kibo",
         version: 1,
         exportedAt: new Date().toISOString(),
         sessions: snaps,
@@ -215,7 +215,7 @@ export async function writeLocalBackup(): Promise<{ files: number; sessions: num
       null,
       2
     );
-    await downloadTextFile(`${folder}/tabvault-backup-${stamp}.json`, payload);
+    await downloadTextFile(`${folder}/kibo-backup-${stamp}.json`, payload);
     await chrome.storage.local.set({ lastBackupAt: Date.now(), lastBackupError: null });
     return { files: 1, sessions: snaps.length };
   } catch (err) {
@@ -239,7 +239,7 @@ export async function listLocalBackups(): Promise<{ granted: boolean; files: Loc
   if (!granted || !chrome.downloads?.search) return { granted, files: [] };
 
   const settings = await getSettings();
-  const folder = (settings.localBackupFolder || "TabVault").replace(/[\\/:*?"<>|]/g, "_").toLowerCase();
+  const folder = (settings.localBackupFolder || "Kibo").replace(/[\\/:*?"<>|]/g, "_").toLowerCase();
   const items = await chrome.downloads.search({ exists: true, orderBy: ["-startTime"], limit: 100 }).catch(() => []);
   const files: LocalBackupFileInfo[] = [];
   for (const item of items) {
@@ -247,6 +247,7 @@ export async function listLocalBackups(): Promise<{ granted: boolean; files: Loc
     const lower = rawName.toLowerCase().replace(/\\/g, "/");
     if (!lower.endsWith(".json")) continue;
     if (
+      !lower.includes("kibo-backup-") &&
       !lower.includes("tabvault-backup-") &&
       !lower.includes("smarttabber-backup-") &&
       !lower.includes(`/${folder}/`)

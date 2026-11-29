@@ -1,6 +1,6 @@
-import { extractDomain, isRestorable, matchesWildcard } from "../shared/core.ts";
+import { extractDomain, isRestorable, isWithinActiveHours, matchesWildcard } from "../shared/core.ts";
 import { getSettings } from "../shared/db.ts";
-import type { Settings } from "../shared/types.ts";
+import type { LocalStats, Settings } from "../shared/types.ts";
 
 const OWN_PREFIX = chrome.runtime.getURL("");
 const SUSPEND_PREFIX = chrome.runtime.getURL("suspend.html");
@@ -39,6 +39,65 @@ export function removeTabActivity(tabId: number): Promise<void> {
   });
 }
 
+let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** Mark tab active after `debounceSec` dwell so rapid Ctrl+Tab cycling does not reset timers. */
+export function scheduleMarkTabActive(tabId: number, debounceSec: number): void {
+  if (debounceTimer) clearTimeout(debounceTimer);
+  const delayMs = Math.max(0, debounceSec) * 1000;
+  if (delayMs === 0) {
+    void markTabActive(tabId);
+    return;
+  }
+  debounceTimer = setTimeout(() => {
+    debounceTimer = null;
+    void markTabActive(tabId);
+  }, delayMs);
+}
+
+const SESSION_WHITELIST_KEY = "sessionWhitelist";
+const MEDIA_STOP_KEY = "tabMediaStopAt";
+
+export async function getSessionWhitelist(): Promise<string[]> {
+  const res = (await chrome.storage?.session?.get(SESSION_WHITELIST_KEY).catch(() => ({}))) as
+    | { sessionWhitelist?: string[] }
+    | undefined;
+  return Array.isArray(res?.sessionWhitelist) ? res.sessionWhitelist : [];
+}
+
+export async function toggleSessionWhitelistDomain(domain: string): Promise<string[]> {
+  const clean = domain.trim().toLowerCase();
+  if (!clean) return getSessionWhitelist();
+  const list = await getSessionWhitelist();
+  const next = list.includes(clean) ? list.filter((d) => d !== clean) : [...list, clean];
+  await chrome.storage?.session?.set({ [SESSION_WHITELIST_KEY]: next }).catch(() => {});
+  return next;
+}
+
+export async function recordMediaStop(tabId: number): Promise<void> {
+  const res = (await chrome.storage?.session?.get(MEDIA_STOP_KEY).catch(() => ({}))) as
+    | { tabMediaStopAt?: Record<string, number> }
+    | undefined;
+  const map = { ...(res?.tabMediaStopAt || {}), [String(tabId)]: Date.now() };
+  await chrome.storage?.session?.set({ [MEDIA_STOP_KEY]: map }).catch(() => {});
+}
+
+export async function incrementLocalStats(patch: Partial<LocalStats>): Promise<void> {
+  try {
+    const res = (await chrome.storage.local.get("localStats")) as { localStats?: LocalStats };
+    const cur: LocalStats = res.localStats || { tabsSavedCount: 0, tabsSuspendedCount: 0, dupesClosedCount: 0 };
+    await chrome.storage.local.set({
+      localStats: {
+        tabsSavedCount: cur.tabsSavedCount + (patch.tabsSavedCount || 0),
+        tabsSuspendedCount: cur.tabsSuspendedCount + (patch.tabsSuspendedCount || 0),
+        dupesClosedCount: cur.dupesClosedCount + (patch.dupesClosedCount || 0),
+      },
+    });
+  } catch {
+    // ignore storage errors
+  }
+}
+
 function isWhitelisted(url: string, whitelist: string[]): boolean {
   const host = extractDomain(url);
   return whitelist.some((entry) => {
@@ -55,7 +114,14 @@ async function hasUnsavedFormInput(tabId: number): Promise<boolean> {
     const results = await chrome.scripting.executeScript({
       target: { tabId },
       func: () => {
-        const els = document.querySelectorAll("input, textarea, select");
+        // Check active media playback, Picture-in-Picture, or paused-media
+        if (document.pictureInPictureElement) return true;
+        for (const m of document.querySelectorAll("audio, video")) {
+          const media = m as HTMLMediaElement;
+          if (!media.paused && !media.muted && media.volume > 0) return true;
+        }
+        // Check modified form inputs, textareas, contentEditable, or embedded PDFs
+        const els = document.querySelectorAll("input, textarea, select, [contenteditable], embed[type='application/pdf']");
         for (const el of els) {
           if (el instanceof HTMLTextAreaElement && el.value.trim().length > 0) return true;
           if (
@@ -64,6 +130,12 @@ async function hasUnsavedFormInput(tabId: number): Promise<boolean> {
             el.value !== el.defaultValue &&
             el.value.trim().length > 0
           ) {
+            return true;
+          }
+          if (el instanceof HTMLElement && el.isContentEditable && (el.textContent || "").trim().length > 0) {
+            return true;
+          }
+          if (el instanceof HTMLEmbedElement && el.type === "application/pdf") {
             return true;
           }
         }
@@ -110,9 +182,53 @@ export async function unsuspendIfPlaceholder(tabId: number): Promise<void> {
   }
 }
 
+export function getTabGuardReason(
+  t: { active?: boolean; audible?: boolean; pinned?: boolean; url?: string; pendingUrl?: string; splitViewId?: number },
+  settings: Pick<Settings, "guardActiveTab" | "guardAudibleTabs" | "guardPinnedTabs" | "suspendWhitelist">,
+  sessionWhitelist: string[] = []
+): string | null {
+  const url = t.pendingUrl || t.url || "";
+  if (!isRestorable(url) || url.startsWith(OWN_PREFIX)) return "System";
+  if (settings.guardActiveTab && t.active) return "Active";
+  if (settings.guardAudibleTabs && t.audible) return "Audible";
+  if (settings.guardPinnedTabs && t.pinned) return "Pinned";
+  if (typeof t.splitViewId === "number" && t.splitViewId >= 0) return "Split View";
+  if (isWhitelisted(url, settings.suspendWhitelist)) return "Whitelisted";
+  if (isWhitelisted(url, sessionWhitelist)) return "Session Whitelist";
+  return null;
+}
+
 export async function checkIdleTabs(forceNow = false): Promise<number> {
   const settings = await getSettings();
   if (!settings.suspenderEnabled && !forceNow) return 0;
+  if (!forceNow && settings.suspenderPausedUntil && Date.now() < settings.suspenderPausedUntil) return 0;
+  if (!forceNow && !isWithinActiveHours(settings.suspenderActiveHours)) return 0;
+
+  if (!forceNow && settings.suspenderPauseOnIdle && chrome.idle?.queryState) {
+    const hasIdle = await chrome.permissions.contains({ permissions: ["idle"] }).catch(() => false);
+    if (hasIdle) {
+      const idleState = await chrome.idle.queryState(60).catch(() => "active");
+      if (idleState === "idle" || idleState === "locked") return 0;
+    }
+  }
+
+  let overMemoryLimit = false;
+  if (!forceNow && settings.suspenderMemoryPressurePct > 0 && chrome.system?.memory?.getInfo) {
+    const hasMem = await chrome.permissions.contains({ permissions: ["system.memory"] }).catch(() => false);
+    if (hasMem) {
+      const info = await chrome.system.memory.getInfo().catch(() => null);
+      if (info && info.capacity > 0) {
+        const usedPct = ((info.capacity - info.availableCapacity) / info.capacity) * 100;
+        if (usedPct >= settings.suspenderMemoryPressurePct) overMemoryLimit = true;
+      }
+    }
+  }
+
+  const sessionWhitelist = await getSessionWhitelist();
+  const mediaStopRes = (await chrome.storage?.session?.get(MEDIA_STOP_KEY).catch(() => ({}))) as
+    | { tabMediaStopAt?: Record<string, number> }
+    | undefined;
+  const mediaStopMap = mediaStopRes?.tabMediaStopAt || {};
 
   const tabs = await chrome.tabs.query({ windowType: "normal" });
   let activeCount = tabs.filter((t) => !t.discarded && !(t.url || "").startsWith(SUSPEND_PREFIX)).length;
@@ -153,17 +269,14 @@ export async function checkIdleTabs(forceNow = false): Promise<number> {
   let suspended = 0;
   for (const t of candidates) {
     if (t.id == null || t.discarded) continue;
-    const url = t.pendingUrl || t.url || "";
-    if (!isRestorable(url) || url.startsWith(OWN_PREFIX)) continue;
-    if (settings.guardActiveTab && t.active) continue;
-    if (settings.guardAudibleTabs && t.audible) continue;
-    if (settings.guardPinnedTabs && t.pinned) continue;
-    if (isWhitelisted(url, settings.suspendWhitelist)) continue;
+    if (getTabGuardReason(t as chrome.tabs.Tab & { splitViewId?: number }, settings, sessionWhitelist)) continue;
+    const lastMedia = mediaStopMap[String(t.id)];
+    if (settings.guardAudibleTabs && lastMedia && now - lastMedia < 60_000) continue;
 
     const lastSeen = activity[String(t.id)] ?? now;
     const expired = now - lastSeen >= cutoffMs;
     const overTabLimit = activeCount > settings.maxActiveTabsBeforeSuspend;
-    if (!forceNow && !overTabLimit && !expired) continue;
+    if (!forceNow && !overTabLimit && !overMemoryLimit && !expired) continue;
 
     if (settings.guardUnsavedForms && (await hasUnsavedFormInput(t.id))) continue;
     if (await suspendTab(t, settings)) {
@@ -171,5 +284,37 @@ export async function checkIdleTabs(forceNow = false): Promise<number> {
       activeCount = Math.max(0, activeCount - 1);
     }
   }
+  if (suspended > 0) void incrementLocalStats({ tabsSuspendedCount: suspended });
   return suspended;
+}
+
+export async function discardTabsByScope(
+  scope: "lefts" | "rights" | "otherWindows" | "group",
+  windowId?: number
+): Promise<number> {
+  const settings = await getSettings();
+  const win = windowId != null
+    ? await chrome.windows.get(windowId, { populate: true }).catch(() => null)
+    : await chrome.windows.getLastFocused({ populate: true }).catch(() => null);
+  const allTabs = await chrome.tabs.query({ windowType: "normal" });
+  const activeTab = win?.tabs?.find((t) => t.active);
+  let targets: chrome.tabs.Tab[] = [];
+
+  if (scope === "otherWindows" && win?.id != null) {
+    targets = allTabs.filter((t) => t.windowId !== win.id);
+  } else if (scope === "lefts" && win?.tabs && activeTab) {
+    targets = win.tabs.filter((t) => t.index < activeTab.index);
+  } else if (scope === "rights" && win?.tabs && activeTab) {
+    targets = win.tabs.filter((t) => t.index > activeTab.index);
+  } else if (scope === "group" && win?.tabs && activeTab && activeTab.groupId >= 0) {
+    targets = win.tabs.filter((t) => t.groupId === activeTab.groupId);
+  }
+
+  let count = 0;
+  for (const t of targets) {
+    if (t.discarded || t.pinned || t.active || t.audible) continue;
+    if (await suspendTab(t, settings)) count++;
+  }
+  if (count > 0) void incrementLocalStats({ tabsSuspendedCount: count });
+  return count;
 }

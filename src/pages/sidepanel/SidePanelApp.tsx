@@ -31,6 +31,9 @@ export function SidePanelApp() {
     confirmSwitchSpace,
     toast,
     showToast,
+    canUndoAutoGroup,
+    setCanUndoAutoGroup,
+    undoAutoGroup,
     tipDismissed,
     dismissTip,
     searchInputRef,
@@ -45,7 +48,7 @@ export function SidePanelApp() {
   const [confirmCloseWin, setConfirmCloseWin] = useState(false);
   const [formGuardDismissed, setFormGuardDismissed] = useState(() => {
     try {
-      return localStorage.getItem("tabvault:formGuardPromptDismissed") === "1";
+      return localStorage.getItem("kibo:formGuardPromptDismissed") === "1";
     } catch {
       return false;
     }
@@ -145,9 +148,9 @@ export function SidePanelApp() {
       {/* Pinned Header */}
       <header className="px-3 py-2 bg-[var(--st-surface)] border-b border-[var(--st-border)] flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
-          <img src="icons/logo.svg" alt="TabVault" className="w-5 h-5 rounded" />
+          <img src="icons/logo.svg" alt="Kibo" className="w-5 h-5 rounded" />
           <div className="min-w-0">
-            <div className="font-bold text-[13.5px] leading-tight truncate">TabVault</div>
+            <div className="font-bold text-[13.5px] leading-tight truncate">Kibo</div>
             <div className="text-[11px] text-[var(--st-muted)] truncate tabular-nums flex items-center gap-1.5">
               {state?.lastSaveAt ? (
                 <>
@@ -347,7 +350,7 @@ export function SidePanelApp() {
               onClick={() => {
                 setFormGuardDismissed(true);
                 try {
-                  localStorage.setItem("tabvault:formGuardPromptDismissed", "1");
+                  localStorage.setItem("kibo:formGuardPromptDismissed", "1");
                 } catch {
                   /* ignore */
                 }
@@ -599,6 +602,7 @@ export function SidePanelApp() {
                         windowId: currentWin.id,
                       })
                         .then((r) => {
+                          if (r.grouped) setCanUndoAutoGroup(true);
                           showToast(
                             r.ungrouped
                               ? `Ungrouped ${plural(r.ungrouped, "tab")}`
@@ -616,6 +620,40 @@ export function SidePanelApp() {
                       ? "Ungroup Tabs"
                       : "Group by Domain"}
                   </Button>
+                  {((currentWin.groups?.length ?? 0) > 0 || currentWin.tabs.some((t) => t.groupKey != null)) ? (
+                    <Button
+                      variant="outline"
+                      className="h-6 px-2 text-[11px]"
+                      title="Collapse or expand all tab groups in this window"
+                      onClick={() =>
+                        void sendBg("toggleCollapseAllGroups", { windowId: currentWin.id })
+                          .then((r) => {
+                            showToast(r.collapsed ? `Collapsed ${r.count} groups` : `Expanded ${r.count} groups`);
+                            return refresh();
+                          })
+                          .catch((e) => showToast(String((e as Error)?.message || e)))
+                      }
+                    >
+                      Toggle
+                    </Button>
+                  ) : (
+                    <Button
+                      variant="outline"
+                      className="h-6 px-2 text-[11px]"
+                      title="Group tabs by last access recency"
+                      onClick={() =>
+                        void sendBg("groupByLastAccess", { windowId: currentWin.id })
+                          .then((r) => {
+                            if (r.grouped) setCanUndoAutoGroup(true);
+                            showToast(r.grouped ? `Grouped ${plural(r.grouped, "tab")} by recency` : "Need 2+ tabs in a recency bucket");
+                            return refresh();
+                          })
+                          .catch((e) => showToast(String((e as Error)?.message || e)))
+                      }
+                    >
+                      Recency
+                    </Button>
+                  )}
                 </div>
               </div>
               <div className="rounded-lg border border-[var(--st-border)] bg-[var(--st-surface)] divide-y divide-[var(--st-border)]">
@@ -741,7 +779,7 @@ export function SidePanelApp() {
                 <Button
                   variant="outline"
                   className="h-8 px-2.5 text-[11.5px] shrink-0"
-                  title="Mirror collections to Other Bookmarks > TabVault for Chrome Mobile"
+                  title="Mirror collections to Other Bookmarks > Kibo for Chrome Mobile"
                   onClick={async () => {
                     try {
                       if (chrome?.permissions?.request) {
@@ -753,7 +791,7 @@ export function SidePanelApp() {
                       }
                       await sendBg("setSettings", { patch: { mirrorToBookmarks: true } });
                       await refresh();
-                      showToast("Synced to Other Bookmarks > TabVault for Chrome Mobile");
+                      showToast("Synced to Other Bookmarks > Kibo for Chrome Mobile");
                     } catch (e) {
                       showToast(String((e as Error)?.message || e));
                     }
@@ -926,9 +964,18 @@ export function SidePanelApp() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-3 left-1/2 -translate-x-1/2 z-[100] px-3 py-1.5 rounded-full bg-[var(--st-ink)] text-[var(--st-surface)] text-[11.5px] font-medium shadow-lg"
+          className="fixed bottom-3 left-1/2 -translate-x-1/2 z-[100] px-3 py-1.5 rounded-full bg-[var(--st-ink)] text-[var(--st-surface)] text-[11.5px] font-medium shadow-lg flex items-center gap-2"
         >
-          {toast}
+          <span>{toast}</span>
+          {canUndoAutoGroup && (
+            <button
+              type="button"
+              onClick={() => void undoAutoGroup()}
+              className="underline font-semibold text-[11px] cursor-pointer"
+            >
+              Undo
+            </button>
+          )}
         </div>
       )}
       <GlobalTooltip />

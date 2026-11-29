@@ -1,5 +1,5 @@
 /**
- * Stateless proxy Worker for TabVault:
+ * Stateless proxy Worker for Kibo:
  *  - POST /                : Google OAuth2 token exchange (keeps GOOGLE_CLIENT_SECRET off bundle)
  *  - POST /feedback        : Submits in-app issues/recommendations to private GitHub repo
  *  - GET  /releases/latest : Fetches latest GitHub Release metadata for update checks
@@ -52,7 +52,7 @@ function githubHeaders(token) {
   return {
     Authorization: `Bearer ${token}`,
     Accept: "application/vnd.github+json",
-    "User-Agent": "TabVault-Worker/1.0",
+    "User-Agent": "Kibo-Worker/1.0",
     "X-GitHub-Api-Version": "2022-11-28",
   };
 }

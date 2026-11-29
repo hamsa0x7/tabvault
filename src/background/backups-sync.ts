@@ -37,7 +37,7 @@ export {
 // Google Drive AppData Sync via OAuth2 PKCE (Brave + Chrome compatible)
 // ============================================================================
 const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/userinfo.email";
-const DRIVE_BACKUP_FILE = "tabvault-cloud-sync.json";
+const DRIVE_BACKUP_FILE = "kibo-cloud-sync.json";
 
 async function fetchWithTimeout(input: string, init: RequestInit = {}, timeoutMs = 15_000): Promise<Response> {
   const controller = new AbortController();
@@ -426,7 +426,7 @@ async function runDriveSyncNow(password?: string): Promise<{ uploaded: number; i
       if (dlRes.ok) {
         let text = await dlRes.text();
         const maybeJson = JSON.parse(text) as EncryptedEnvelope | RemoteSyncPayload;
-        if ("format" in maybeJson && (maybeJson.format === "tabvault-encrypted" || maybeJson.format === "smarttabber-encrypted")) {
+        if ("format" in maybeJson && (maybeJson.format === "kibo-encrypted" || maybeJson.format === "tabvault-encrypted" || maybeJson.format === "smarttabber-encrypted")) {
           if (!effectivePassword) throw new Error("Backup password required to unlock Google Drive data");
           try {
             text = await decryptPayload(maybeJson, effectivePassword);
@@ -513,7 +513,7 @@ async function runDriveSyncNow(password?: string): Promise<{ uploaded: number; i
     const allCols = await getAllCollections();
 
     let bodyStr = JSON.stringify({
-      format: "tabvault",
+      format: "kibo",
       version: 1,
       exportedAt: new Date().toISOString(),
       sessions: toUploadSnaps,
@@ -528,7 +528,7 @@ async function runDriveSyncNow(password?: string): Promise<{ uploaded: number; i
       bodyStr = JSON.stringify(await encryptPayload(bodyStr, effectivePassword));
     }
 
-    const boundary = "tabvault_" + uid();
+    const boundary = "kibo_" + uid();
     const metadata = JSON.stringify({
       name: DRIVE_BACKUP_FILE,
       ...(existingFileId ? {} : { parents: ["appDataFolder"] }),
@@ -567,7 +567,7 @@ export async function importFromRawText(rawText: string, password?: string) {
   let isEncrypted = false;
   try {
     const parsed = JSON.parse(rawText) as EncryptedEnvelope;
-    if (parsed?.format === "tabvault-encrypted" || parsed?.format === "smarttabber-encrypted") {
+    if (parsed?.format === "kibo-encrypted" || parsed?.format === "tabvault-encrypted" || parsed?.format === "smarttabber-encrypted") {
       isEncrypted = true;
       if (!password) throw new Error("Password required for encrypted backup file");
       text = await decryptPayload(parsed, password);
@@ -636,7 +636,7 @@ export async function importFromRawText(rawText: string, password?: string) {
     tabsAdded += tabCount;
   }
 
-  // Import SmartTabber backup collections (folders first so parentFolderId links stay valid)
+  // Import Kibo backup collections (folders first so parentFolderId links stay valid)
   let colsAdded = 0;
   const existingColById = new Map(existingCols.map((c) => [c.id, c]));
   const orderedCols = [

@@ -54,6 +54,7 @@ export interface SessionSnapshot {
   deviceName?: string;
   tags?: string[];
   startupRegistered?: boolean;
+  deletedAt?: number;
   windows: SavedWindow[];
   windowCount: number;
   tabCount: number;
@@ -72,12 +73,14 @@ export interface SnapshotMeta {
   deviceName?: string;
   tags?: string[];
   startupRegistered?: boolean;
+  deletedAt?: number;
   w: number;
   n: number;
 }
 
 export interface CollectionItem {
   id: string;
+  itemType?: "tab" | "note";
   url: string;
   title: string;
   favIconUrl?: string;
@@ -85,6 +88,8 @@ export interface CollectionItem {
   groupTitle?: string;
   groupColor?: TabGroupColor;
   notes?: string;
+  tags?: string[];
+  color?: string;
   starred?: boolean;
   isTask?: boolean;
   taskDone?: boolean;
@@ -107,9 +112,22 @@ export interface CollectionRecord {
   createdAt: number;
   updatedAt: number;
   lastOpenedAt?: number;
+  deletedAt?: number;
   order: number;
   tags: string[];
   items: CollectionItem[];
+}
+
+export interface SnoozedTabRecord {
+  id: string;
+  url: string;
+  title: string;
+  favIconUrl?: string;
+  wakeAt: number;
+  snoozedAt: number;
+  label?: string;
+  groupTitle?: string;
+  groupColor?: TabGroupColor;
 }
 
 export interface RecoveryState {
@@ -126,6 +144,31 @@ export interface RecoveryState {
 export interface CopyTemplate {
   name: string;
   format: string;
+}
+
+export interface RegexGroupRule {
+  pattern: string;
+  title: string;
+  color?: TabGroupColor;
+}
+
+export interface DedupeUrlRule {
+  prefix: string;
+  ignoreHash?: boolean;
+  ignoreQuery?: boolean;
+}
+
+export interface SuspenderActiveHours {
+  enabled: boolean;
+  days: number[];
+  start: string;
+  end: string;
+}
+
+export interface LocalStats {
+  tabsSavedCount: number;
+  tabsSuspendedCount: number;
+  dupesClosedCount: number;
 }
 
 export type ContextMenuItemId =
@@ -148,6 +191,13 @@ export type ContextMenuItemId =
   | "groupByDomain"
   | "dedupeTabs"
   | "saveLink"
+  | "saveSelection"
+  | "saveImage"
+  | "keepOnlyTab"
+  | "discardLeft"
+  | "discardRight"
+  | "discardOthers"
+  | "renameTab"
   | "openSettings";
 
 export interface Settings {
@@ -210,20 +260,34 @@ export interface Settings {
   guardPinnedTabs: boolean;
   guardUnsavedForms: boolean;
   suspendWhitelist: string[];
+  suspenderPausedUntil?: number;
+  suspenderDebounceSec: number;
+  suspenderActiveHours: SuspenderActiveHours;
+  suspenderPauseOnIdle: boolean;
+  suspenderMemoryPressurePct: number;
+  groupCollapseAutoDiscard: boolean;
 
   // Capture & Tab Groups
   toolbarClickAction: "openSidePanel" | "openDashboard" | "openPopup" | "sendCurrentWindow" | "sendCurrentTab" | "sendAllWindows";
   closeTabsAfterCapture: boolean;
   capturePinnedPolicy: "ignore" | "allow";
   duplicatePolicy: "allow" | "reject" | "keepTitle" | "updateTitle";
+  dedupeStripTrackingParams: boolean;
+  dedupeUrlRules: DedupeUrlRule[];
+  preventDuplicateTabs: boolean;
   includeTabGroupsOnCapture: boolean;
   autoTabGroupByDomain: boolean;
   autoTabUngroupSingle: boolean;
   autoTabGroupColor: "random" | TabGroupColor;
+  autoCollapseUnfocusedGroups: boolean;
+  autoActivateTabInFocusedGroup: boolean;
+  regexGroupRules: RegexGroupRule[];
+  tabLimitPerWindow: number;
   dailySleepEnabled: boolean;
   dailySleepTime: string;
   dailySleepCloseTabs: boolean;
   trackNewWindowsInTrackedCollection: boolean;
+  searchIncludeHistory: boolean;
 
   // Filtering & Privacy
   ignoreUrlPatterns: string[];
@@ -288,7 +352,7 @@ export interface UpdateCheckResult {
 }
 
 export interface SearchHit {
-  source: "snapshot" | "collection" | "open";
+  source: "snapshot" | "collection" | "open" | "history";
   id: string;
   parentTitle: string;
   t: number;

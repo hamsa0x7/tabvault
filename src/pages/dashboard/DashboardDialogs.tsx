@@ -5,12 +5,21 @@ import { ConfirmDialog } from "../../components/ConfirmDialog.tsx";
 import { Button, Input, Select, Switch, Textarea, cn } from "../../components/ui.tsx";
 import type { DashboardController } from "../../hooks/useDashboardController.ts";
 import { COLLECTION_COLORS } from "../../shared/defaults.ts";
+import { previewImportData } from "../../shared/import-export.ts";
 import { isEncryptedBackupText } from "../../shared/password-strength.ts";
 
 export { COLLECTION_COLORS };
 
 export function DashboardDialogs({ ctrl }: { ctrl: DashboardController }) {
   const isEncryptedImport = isEncryptedBackupText(ctrl.importText);
+  const importPreview = (() => {
+    if (!ctrl.importText.trim() || isEncryptedImport) return null;
+    try {
+      return previewImportData(ctrl.importText);
+    } catch {
+      return null;
+    }
+  })();
   return (
     <>
       {/* Save Named Session Dialog */}
@@ -233,6 +242,17 @@ export function DashboardDialogs({ ctrl }: { ctrl: DashboardController }) {
                 placeholder="Or paste exported backup text or a list of URLs…"
                 className="text-[12px]"
               />
+              {importPreview && (
+                <div className="rounded-md border border-[var(--st-border)] bg-[var(--st-subtle)] px-2.5 py-2 text-[11.5px] text-[var(--st-ink)] space-y-0.5">
+                  <div className="font-semibold">
+                    Detected: {importPreview.sourceLabel} · {importPreview.tabCount} tabs
+                  </div>
+                  <div className="text-[var(--st-muted)]">
+                    {importPreview.sessionCount} sessions, {importPreview.collectionCount} collections
+                    {importPreview.sampleNames.length > 0 ? ` (${importPreview.sampleNames.join(", ")})` : ""}
+                  </div>
+                </div>
+              )}
               {isEncryptedImport && (
                 <div className="flex items-start gap-2 rounded-md border border-[var(--st-accent)]/30 bg-[var(--st-accent-soft)] px-2.5 py-2 text-[12px] text-[var(--st-ink)]">
                   <Lock className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[var(--st-accent)]" aria-hidden="true" />

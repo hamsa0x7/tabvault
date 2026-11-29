@@ -1,5 +1,5 @@
-import { cleanWindow, countTabs, isRestorable, normalizeGroupColor, uid } from "./core.ts";
-import type { CollectionItem, CollectionRecord, SavedTab, SavedWindow, SessionSnapshot, SnapshotKind } from "./types.ts";
+import { cleanWindow, countTabs, isRestorable, normalizeGroupColor, uid, unwrapForeignSuspenderUrl } from "./core.ts";
+import type { CollectionItem, CollectionRecord, SavedTab, SavedWindow, SessionSnapshot, Settings, SnapshotKind } from "./types.ts";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -22,15 +22,18 @@ function num(v: unknown, fallback = 0): number {
 function toSavedTabs(v: unknown): SavedTab[] {
   return asRecords(v)
     .filter((t) => typeof t.url === "string")
-    .map((t) => ({
-      url: String(t.url),
-      title: str(t.title, String(t.url)),
-      ...(typeof t.pinned === "boolean" ? { pinned: t.pinned } : {}),
-      ...(typeof t.favIconUrl === "string" ? { favIconUrl: t.favIconUrl } : {}),
-      ...(typeof t.groupId === "number" ? { groupId: t.groupId } : {}),
-      ...(typeof t.groupTitle === "string" ? { groupTitle: t.groupTitle } : {}),
-      ...(typeof t.groupColor === "string" ? { groupColor: normalizeGroupColor(t.groupColor) } : {}),
-    }));
+    .map((t) => {
+      const url = unwrapForeignSuspenderUrl(String(t.url));
+      return {
+        url,
+        title: str(t.title, url),
+        ...(typeof t.pinned === "boolean" ? { pinned: t.pinned } : {}),
+        ...(typeof t.favIconUrl === "string" ? { favIconUrl: t.favIconUrl } : {}),
+        ...(typeof t.groupId === "number" ? { groupId: t.groupId } : {}),
+        ...(typeof t.groupTitle === "string" ? { groupTitle: t.groupTitle } : {}),
+        ...(typeof t.groupColor === "string" ? { groupColor: normalizeGroupColor(t.groupColor) } : {}),
+      };
+    });
 }
 
 function toSavedWindows(v: unknown): SavedWindow[] {
@@ -55,8 +58,9 @@ export interface ImportParseResult {
 }
 
 export const SOURCE_LABELS: Record<string, string> = {
-  tabvault: "TabVault",
-  smarttabber: "TabVault",
+  kibo: "Kibo",
+  tabvault: "Kibo",
+  smarttabber: "Kibo",
   tabretain: "TabRetain",
   sessionbuddy: "Session Buddy",
   tsm: "Tab Session Manager",
@@ -71,6 +75,7 @@ export const SOURCE_LABELS: Record<string, string> = {
   toby: "Toby",
   spaces: "Spaces",
   cluster: "Cluster",
+  raindrop: "Raindrop.io",
   urls: "URL List",
 };
 
@@ -112,7 +117,7 @@ export function collectionToSnapshot(col: CollectionRecord): SessionSnapshot {
 
 export function exportAsJson(snaps: SessionSnapshot[], collections?: CollectionRecord[]): string {
   const payload: Record<string, unknown> = {
-    format: "tabvault",
+    format: "kibo",
     version: 1,
     exportedAt: new Date().toISOString(),
     sessions: snaps.map((s) => ({
@@ -185,7 +190,7 @@ export function exportAsBookmarksHtml(snaps: SessionSnapshot[]): string {
     String(v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   const folders = snaps
     .map((s) => {
-      const title = esc(s.name || `TabVault ${new Date(s.t).toLocaleString()}`);
+      const title = esc(s.name || `Kibo ${new Date(s.t).toLocaleString()}`);
       const addDate = Math.floor(s.t / 1000);
       const links = s.windows
         .flatMap((w) => w.tabs)
@@ -194,7 +199,7 @@ export function exportAsBookmarksHtml(snaps: SessionSnapshot[]): string {
       return `    <DT><H3 ADD_DATE="${addDate}">${title}</H3>\n    <DL><p>\n${links}\n    </DL><p>`;
     })
     .join("\n");
-  return `<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">\n<TITLE>TabVault Bookmarks</TITLE>\n<H1>TabVault Sessions</H1>\n<DL><p>\n${folders}\n</DL><p>\n`;
+  return `<!DOCTYPE NETSCAPE-Bookmark-file-1>\n<META HTTP-EQUIV="Content-Type" CONTENT="text/html; charset=UTF-8">\n<TITLE>Kibo Bookmarks</TITLE>\n<H1>Kibo Sessions</H1>\n<DL><p>\n${folders}\n</DL><p>\n`;
 }
 
 export function formatWithTemplate(
@@ -525,6 +530,103 @@ function parseCluster(o: unknown): ImportedSessionInput[] {
   return [mk(name, ts, toSavedWindows(validWins), "cluster")];
 }
 
+function parseCsvRows(text: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = "";
+  let inQuotes = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"' && text[i + 1] === '"') {
+        cell += '"';
+        i++;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        cell += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ",") {
+      row.push(cell);
+      cell = "";
+    } else if (ch === "\r" || ch === "\n") {
+      if (ch === "\r" && text[i + 1] === "\n") i++;
+      row.push(cell);
+      if (row.some((c) => c.length > 0)) rows.push(row);
+      row = [];
+      cell = "";
+    } else {
+      cell += ch;
+    }
+  }
+  if (cell.length > 0 || row.length > 0) {
+    row.push(cell);
+    if (row.some((c) => c.length > 0)) rows.push(row);
+  }
+  return rows;
+}
+
+function parseRaindropCsv(text: string): CollectionRecord[] {
+  const rows = parseCsvRows(text);
+  if (rows.length < 2) return [];
+  const headers = rows[0].map((h) => h.trim().toLowerCase());
+  const urlIdx = headers.indexOf("url");
+  if (urlIdx < 0) return [];
+  const titleIdx = headers.indexOf("title");
+  const folderIdx = headers.indexOf("folder");
+  const noteIdx = headers.indexOf("note");
+  const excerptIdx = headers.indexOf("excerpt");
+  const tagsIdx = headers.indexOf("tags");
+  const createdIdx = headers.indexOf("created");
+  const favIdx = headers.indexOf("favorite");
+
+  const byFolder = new Map<string, CollectionItem[]>();
+  const now = Date.now();
+  for (let i = 1; i < rows.length; i++) {
+    const r = rows[i];
+    const rawUrl = (r[urlIdx] || "").trim();
+    const url = unwrapForeignSuspenderUrl(rawUrl);
+    if (!url || !isRestorable(url)) continue;
+    const title = (titleIdx >= 0 ? r[titleIdx] : "")?.trim() || url;
+    const folder = (folderIdx >= 0 ? r[folderIdx] : "")?.trim() || "Raindrop.io";
+    const note = [noteIdx >= 0 ? r[noteIdx]?.trim() : "", excerptIdx >= 0 ? r[excerptIdx]?.trim() : ""]
+      .filter(Boolean)
+      .join("\n");
+    const tags = tagsIdx >= 0 && r[tagsIdx]
+      ? r[tagsIdx].split(/[,;]/).map((t) => t.trim()).filter(Boolean)
+      : undefined;
+    const addedAt = createdIdx >= 0 && r[createdIdx] ? toMs(r[createdIdx]) : now;
+    const starred = favIdx >= 0 && /^(true|1|yes)$/i.test((r[favIdx] || "").trim());
+    const list = byFolder.get(folder) || [];
+    list.push({
+      id: uid(),
+      url,
+      title: title.slice(0, 500),
+      ...(note ? { notes: note.slice(0, 2000) } : {}),
+      ...(tags && tags.length > 0 ? { tags } : {}),
+      ...(starred ? { starred: true } : {}),
+      addedAt,
+    });
+    byFolder.set(folder, list);
+  }
+
+  let order = 0;
+  return Array.from(byFolder.entries()).map(([folder, items]) => ({
+    id: uid(),
+    parentFolderId: null,
+    kind: "group" as const,
+    title: folder.slice(0, 120),
+    color: "#0EA5E9",
+    createdAt: now,
+    updatedAt: now,
+    order: order++,
+    tags: ["raindrop"],
+    items,
+  }));
+}
+
 export function detectAndParseImport(rawText: string): ImportParseResult {
   const text = String(rawText || "").replace(/^\uFEFF/, "").trim();
   if (!text) throw new Error("Empty import input.");
@@ -550,6 +652,11 @@ export function detectAndParseImport(rawText: string): ImportParseResult {
   }
 
   if (json === null) {
+    const firstLine = text.split(/\r?\n/, 1)[0]?.toLowerCase() || "";
+    if (firstLine.includes("url") && (firstLine.includes("folder") || firstLine.includes("excerpt") || firstLine.includes("highlights"))) {
+      const cols = parseRaindropCsv(text);
+      if (cols.length > 0) return { source: "raindrop", sessions: [], collections: cols };
+    }
     const parsed = parseOneTabOrUrls(text);
     const sessions = parsed.sessions.filter((s) => s.windows.length > 0);
     if (!sessions.length) throw new Error("No valid URLs found in text.");
@@ -564,12 +671,12 @@ export function detectAndParseImport(rawText: string): ImportParseResult {
   const firstArrItem = Array.isArray(json) && isRecord(json[0]) ? json[0] : null;
   const firstOrRoot = firstArrItem ?? root;
 
-  if (root && (root.format === "tabvault" || root.format === "smarttabber" || root.format === "tabretain")) {
-    source = root.format === "tabretain" ? "tabretain" : "tabvault";
+  if (root && (root.format === "kibo" || root.format === "tabvault" || root.format === "smarttabber" || root.format === "tabretain")) {
+    source = root.format === "tabretain" ? "tabretain" : "kibo";
     const allowedKinds = new Set<SnapshotKind>(["auto", "windowClose", "browserExit", "named", "imported"]);
     sessions = asRecords(root.sessions).map((s) => {
       const kindStr = str(s.kind) as SnapshotKind;
-      const kind: SnapshotKind = source === "tabvault" && allowedKinds.has(kindStr) ? kindStr : "imported";
+      const kind: SnapshotKind = source === "kibo" && allowedKinds.has(kindStr) ? kindStr : "imported";
       return mk(str(s.name), toMs(s.t), toSavedWindows(s.windows), str(s.src, source), kind);
     });
     if (Array.isArray(root.collections)) {
@@ -579,22 +686,29 @@ export function detectAndParseImport(rawText: string): ImportParseResult {
           const updated = toMs(c.updatedAt ?? c.createdAt);
           const kind = c.kind === "folder" ? "folder" : "group";
           const items: CollectionItem[] = asRecords(c.items)
-            .filter((it) => typeof it.url === "string" && isRestorable(it.url.trim()))
-            .map((it): CollectionItem => ({
-              id: typeof it.id === "string" && it.id ? it.id : uid(),
-              url: String(it.url).trim(),
-              title: String(it.title || it.url).slice(0, 500),
-              ...(typeof it.favIconUrl === "string" && it.favIconUrl.length < 2048 ? { favIconUrl: it.favIconUrl } : {}),
-              ...(it.pinned ? { pinned: true } : {}),
-              ...(typeof it.groupTitle === "string" && it.groupTitle ? { groupTitle: it.groupTitle.slice(0, 120) } : {}),
-              ...(typeof it.groupColor === "string" ? { groupColor: normalizeGroupColor(it.groupColor) } : {}),
-              ...(typeof it.notes === "string" && it.notes ? { notes: it.notes.slice(0, 2000) } : {}),
-              ...(it.starred ? { starred: true } : {}),
-              ...(it.isTask ? { isTask: true } : {}),
-              ...(it.taskDone ? { taskDone: true } : {}),
-              ...(it.archived ? { archived: true } : {}),
-              addedAt: toMs(it.addedAt ?? created),
-            }));
+            .filter((it) => it.itemType === "note" || (typeof it.url === "string" && isRestorable(it.url.trim())))
+            .map((it): CollectionItem => {
+              const itemType = it.itemType === "note" ? "note" : undefined;
+              const rawUrl = typeof it.url === "string" ? unwrapForeignSuspenderUrl(it.url.trim()) : "";
+              return {
+                id: typeof it.id === "string" && it.id ? it.id : uid(),
+                ...(itemType ? { itemType } : {}),
+                url: rawUrl,
+                title: String(it.title || rawUrl || "Note").slice(0, 500),
+                ...(typeof it.favIconUrl === "string" && it.favIconUrl.length < 2048 ? { favIconUrl: it.favIconUrl } : {}),
+                ...(it.pinned ? { pinned: true } : {}),
+                ...(typeof it.groupTitle === "string" && it.groupTitle ? { groupTitle: it.groupTitle.slice(0, 120) } : {}),
+                ...(typeof it.groupColor === "string" ? { groupColor: normalizeGroupColor(it.groupColor) } : {}),
+                ...(typeof it.notes === "string" && it.notes ? { notes: it.notes.slice(0, 2000) } : {}),
+                ...(Array.isArray(it.tags) ? { tags: it.tags.map((t: unknown) => String(t).trim()).filter(Boolean) } : {}),
+                ...(typeof it.color === "string" && it.color ? { color: it.color.slice(0, 32) } : {}),
+                ...(it.starred ? { starred: true } : {}),
+                ...(it.isTask ? { isTask: true } : {}),
+                ...(it.taskDone ? { taskDone: true } : {}),
+                ...(it.archived ? { archived: true } : {}),
+                addedAt: toMs(it.addedAt ?? created),
+              };
+            });
           return {
             id: typeof c.id === "string" && c.id ? c.id : uid(),
             parentFolderId: typeof c.parentFolderId === "string" ? c.parentFolderId : null,
@@ -674,4 +788,67 @@ export function detectAndParseImport(rawText: string): ImportParseResult {
   sessions = sessions.filter((s) => countTabs(s.windows) > 0);
   if (!sessions.length && !collections.length) throw new Error("No tabs found in this file.");
   return collections.length > 0 ? { source, sessions, collections } : { source, sessions };
+}
+
+export interface ImportPreviewSummary {
+  source: string;
+  sourceLabel: string;
+  sessionCount: number;
+  collectionCount: number;
+  tabCount: number;
+  sampleNames: string[];
+}
+
+/** Preview an import payload (counts & format) without writing to storage. */
+export function previewImportData(rawText: string): ImportPreviewSummary {
+  const parsed = detectAndParseImport(rawText);
+  const sessionTabs = parsed.sessions.reduce((acc, s) => acc + countTabs(s.windows), 0);
+  const collectionTabs = (parsed.collections || []).reduce((acc, c) => acc + c.items.length, 0);
+  const sampleNames = [
+    ...parsed.sessions.map((s) => s.name || "Untitled session"),
+    ...(parsed.collections || []).map((c) => c.title || "Untitled collection"),
+  ].slice(0, 4);
+  return {
+    source: parsed.source,
+    sourceLabel: SOURCE_LABELS[parsed.source] || parsed.source,
+    sessionCount: parsed.sessions.length,
+    collectionCount: parsed.collections?.length || 0,
+    tabCount: sessionTabs + collectionTabs,
+    sampleNames,
+  };
+}
+
+/** Format tabs as clickable HTML list for rich-text clipboard pasting (Word, Notion, Docs). */
+export function exportAsRichHtmlClipboard(snaps: SessionSnapshot[]): string {
+  const esc = (s: string) =>
+    s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  const items = snaps
+    .flatMap((s) => s.windows.flatMap((w) => w.tabs))
+    .map((t) => `<li><a href="${esc(t.url)}">${esc(t.title || t.url)}</a></li>`)
+    .join("");
+  return `<ul>${items}</ul>`;
+}
+
+/** Export Kibo extension settings as standalone JSON. */
+export function exportSettingsJson(settings: Settings): string {
+  return JSON.stringify(
+    { format: "kibo-settings", version: 1, exportedAt: new Date().toISOString(), settings },
+    null,
+    2
+  );
+}
+
+/** Parse and validate a standalone Kibo settings JSON file, returning only known keys. */
+export function parseSettingsJson(rawText: string, defaults: Settings): Partial<Settings> {
+  const parsed = JSON.parse(rawText) as unknown;
+  if (!isRecord(parsed)) throw new Error("Invalid settings JSON.");
+  const candidate = isRecord(parsed.settings) ? parsed.settings : parsed;
+  const out: Partial<Settings> = {};
+  for (const key of Object.keys(defaults) as Array<keyof Settings>) {
+    if (Object.hasOwn(candidate, key) && candidate[key] !== undefined) {
+      (out as Record<string, unknown>)[key] = candidate[key];
+    }
+  }
+  if (Object.keys(out).length === 0) throw new Error("No recognized Kibo settings found in file.");
+  return out;
 }

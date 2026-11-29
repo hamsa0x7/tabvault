@@ -1,12 +1,18 @@
 import {
+  computeWindowHash,
   countTabs,
   deduplicateWindows,
   extractDomain,
+  findDuplicateOpenTabGroups,
   findDuplicateOpenTabIds,
   findMatchingSavedSession,
   hasContent,
+  isGenericMultiTenantDomain,
   isRestorable,
+  matchesSearchQuery,
   metaOf,
+  normalizeUrlForDedupe,
+  parseSearchQuery,
   signature,
   uid,
 } from "../shared/core.ts";
@@ -26,8 +32,21 @@ import {
   putCollection,
   putSnapshot,
   recordSyncTombstones,
+  restoreCollection as restoreCollectionFromDb,
+  restoreSnapshots,
   saveSettings,
 } from "../shared/db.ts";
+import {
+  CATEGORY_COLOR_MAP,
+  applyHeuristicsToItems,
+  classifyWithOnDeviceAi,
+  computeTabOverload,
+  getCategoryCorrections,
+  getOnDeviceAiStatus,
+  recordCategoryCorrection,
+  type ClassifiableTab,
+} from "../shared/auto-organize.ts";
+import { cancelSnoozedTab, listSnoozedTabs, snoozeTab, wakeSnoozedTab } from "./snooze.ts";
 import {
   collectionToSnapshot,
   exportAsBookmarksHtml,
@@ -44,6 +63,7 @@ import type {
   SearchHit,
   SessionSnapshot,
   Settings,
+  TabGroupColor,
 } from "../shared/types.ts";
 import { getRunId, pruneSnapshots } from "./autosave.ts";
 import {
@@ -69,7 +89,13 @@ import {
 import { captureWindows, collapseTabsToCollection } from "./capture.ts";
 import { clearRecovery, startupCheck, updateBadge } from "./recovery.ts";
 import { restoreCollection, restoreSnapshot } from "./restore.ts";
-import { checkIdleTabs } from "./suspender.ts";
+import {
+  checkIdleTabs,
+  discardTabsByScope,
+  getSessionWhitelist,
+  incrementLocalStats,
+  toggleSessionWhitelistDomain,
+} from "./suspender.ts";
 
 export interface HandlerDeps {
   setupSidePanelBehavior: (settings: Settings) => Promise<void>;
@@ -120,7 +146,7 @@ export function createRpcHandlers(deps: HandlerDeps): RpcHandlerMap {
     },
 
     async listSnapshots() {
-      return (await getMetaIndex()).sort((a, b) => b.t - a.t);
+      return (await getMetaIndex()).filter((m) => m.deletedAt == null).sort((a, b) => b.t - a.t);
     },
 
     async getSnapshot({ id }) {
@@ -290,10 +316,15 @@ export function createRpcHandlers(deps: HandlerDeps): RpcHandlerMap {
     },
 
     async dedupeOpenTabs() {
+      const s = await getSettings();
       const wins = await chrome.windows.getAll({ populate: true, windowTypes: ["normal"] });
-      const ids = findDuplicateOpenTabIds(wins.map((w) => ({ tabs: w.tabs || [] })));
+      const ids = findDuplicateOpenTabIds(
+        wins.map((w) => ({ tabs: w.tabs || [] })),
+        { stripTracking: s.dedupeStripTrackingParams, rules: s.dedupeUrlRules }
+      );
       if (ids.length > 0) {
         await chrome.tabs.remove(ids).catch(() => {});
+        void incrementLocalStats({ dupesClosedCount: ids.length });
       }
       return { closed: ids.length };
     },
@@ -302,6 +333,7 @@ export function createRpcHandlers(deps: HandlerDeps): RpcHandlerMap {
       if (typeof chrome?.tabs?.group !== "function") {
         throw new Error("Tab groups API is not available in this browser.");
       }
+      const s = await getSettings();
       const targetWinId = windowId ?? (await chrome.windows.getLastFocused()).id;
       if (targetWinId == null) return { grouped: 0, groupCount: 0 };
       const suspendPrefix = chrome.runtime.getURL("suspend.html");
@@ -313,7 +345,28 @@ export function createRpcHandlers(deps: HandlerDeps): RpcHandlerMap {
         await chrome.tabs.ungroup(existingGroupedIds as [number, ...number[]]);
         return { grouped: 0, groupCount: 0, ungrouped: existingGroupedIds.length };
       }
-      const byDomain = new Map<string, number[]>();
+      await chrome.storage?.session
+        ?.set({
+          lastAutoGroupSnapshot: {
+            windowId: targetWinId,
+            tabs: tabs
+              .filter((t) => t.id != null && !t.pinned)
+              .map((t) => ({ id: t.id!, index: t.index, groupId: t.groupId ?? -1 })),
+          },
+        })
+        .catch(() => {});
+
+      const compiledRules = (s.regexGroupRules || [])
+        .map((r) => {
+          try {
+            return { ...r, re: new RegExp(r.pattern, "i") };
+          } catch {
+            return null;
+          }
+        })
+        .filter((r): r is NonNullable<typeof r> => Boolean(r));
+
+      const byDomain = new Map<string, { ids: number[]; color?: TabGroupColor }>();
       for (const t of tabs) {
         if (t.id == null || t.pinned) continue;
         let u = t.pendingUrl || t.url || "";
@@ -325,22 +378,34 @@ export function createRpcHandlers(deps: HandlerDeps): RpcHandlerMap {
           }
         }
         if (!isRestorable(u)) continue;
-        const d = extractDomain(u);
-        const list = byDomain.get(d) || [];
-        list.push(t.id);
-        byDomain.set(d, list);
+        const ruleHit = compiledRules.find((r) => r.re.test(u) || r.re.test(t.title || ""));
+        let groupKey = ruleHit ? ruleHit.title : extractDomain(u);
+        if (!ruleHit && isGenericMultiTenantDomain(groupKey)) {
+          try {
+            const seg = new URL(u).pathname.split("/").filter(Boolean)[0];
+            if (seg && seg.length <= 24) groupKey = `${groupKey}/${seg}`;
+          } catch {
+            // keep domain
+          }
+        }
+        const entry = byDomain.get(groupKey) || { ids: [], color: ruleHit?.color };
+        entry.ids.push(t.id);
+        byDomain.set(groupKey, entry);
       }
       let grouped = 0;
       let groupCount = 0;
       let lastError: unknown = null;
-      for (const [domain, ids] of byDomain.entries()) {
+      for (const [domain, { ids, color }] of byDomain.entries()) {
         if (ids.length < 2) continue;
         try {
           const gid = await chrome.tabs.group({
             tabIds: ids as [number, ...number[]],
           });
           if (typeof chrome?.tabGroups?.update === "function" && typeof gid === "number") {
-            await chrome.tabGroups.update(gid, { title: domain }).catch(() => {});
+            const upd: chrome.tabGroups.UpdateProperties = { title: domain };
+            if (color) upd.color = color;
+            else if (s.autoTabGroupColor !== "random") upd.color = s.autoTabGroupColor;
+            await chrome.tabGroups.update(gid, upd).catch(() => {});
           }
           grouped += ids.length;
           groupCount += 1;
@@ -420,7 +485,7 @@ export function createRpcHandlers(deps: HandlerDeps): RpcHandlerMap {
     },
 
     async listCollections() {
-      return getAllCollections();
+      return (await getAllCollections()).filter((c) => c.deletedAt == null);
     },
 
     async saveCollection({ col }) {
@@ -644,8 +709,8 @@ export function createRpcHandlers(deps: HandlerDeps): RpcHandlerMap {
     },
 
     async searchAll({ q }): Promise<SearchHit[]> {
-      const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
-      if (!terms.length) return [];
+      const parsed = parseSearchQuery(q);
+      if (!parsed.orBranches.length) return [];
       const hits: SearchHit[] = [];
       const seen = new Set<string>();
 
@@ -653,8 +718,7 @@ export function createRpcHandlers(deps: HandlerDeps): RpcHandlerMap {
       const openWins = await captureWindows(settings, true, true);
       openWins.forEach((w, wi) => {
         for (const t of w.tabs) {
-          const hay = `${t.title} ${t.url} window ${wi + 1}`.toLowerCase();
-          if (terms.every((term) => hay.includes(term)) && !seen.has(t.url)) {
+          if (matchesSearchQuery(parsed, t.title, t.url, "open", `window ${wi + 1}`) && !seen.has(t.url)) {
             seen.add(t.url);
             hits.push({
               source: "open",
@@ -664,6 +728,8 @@ export function createRpcHandlers(deps: HandlerDeps): RpcHandlerMap {
               kind: "open",
               windowIndex: wi,
               tab: t,
+              windowId: w.id,
+              tabId: t.id,
             });
           }
         }
@@ -672,8 +738,8 @@ export function createRpcHandlers(deps: HandlerDeps): RpcHandlerMap {
       await forEachSnapshotDesc((s) => {
         s.windows.forEach((w, wi) => {
           for (const t of w.tabs) {
-            const hay = `${t.title} ${t.url} ${s.name} ${(s.tags || []).join(" ")}`.toLowerCase();
-            if (terms.every((term) => hay.includes(term)) && !seen.has(t.url)) {
+            const extra = `${s.name} ${(s.tags || []).join(" ")}`;
+            if (matchesSearchQuery(parsed, t.title, t.url, "snapshot", extra) && !seen.has(t.url)) {
               seen.add(t.url);
               hits.push({
                 source: "snapshot",
@@ -692,10 +758,11 @@ export function createRpcHandlers(deps: HandlerDeps): RpcHandlerMap {
 
       const cols = await getAllCollections();
       for (const c of cols) {
+        if (c.deletedAt != null) continue;
         for (const item of c.items) {
           if (item.archived) continue;
-          const hay = `${item.title} ${item.url} ${item.notes || ""} ${c.title} ${c.tags.join(" ")}`.toLowerCase();
-          if (terms.every((term) => hay.includes(term))) {
+          const extra = `${item.notes || ""} ${c.title} ${c.tags.join(" ")} ${(item.tags || []).join(" ")}`;
+          if (matchesSearchQuery(parsed, item.title, item.url, "collection", extra)) {
             hits.push({
               source: "collection",
               id: c.id,
@@ -704,6 +771,28 @@ export function createRpcHandlers(deps: HandlerDeps): RpcHandlerMap {
               kind: "collection",
               tab: { url: item.url, title: item.title, favIconUrl: item.favIconUrl, pinned: item.pinned },
             });
+          }
+        }
+      }
+
+      if (settings.searchIncludeHistory && chrome.history?.search && hits.length < 280) {
+        const hasHistory = await chrome.permissions.contains({ permissions: ["history"] }).catch(() => false);
+        if (hasHistory) {
+          const plainText = q.replace(/-?[tus]:\S+/gi, "").replace(/\bOR\b/g, "").trim();
+          const hist = await chrome.history.search({ text: plainText, maxResults: 30 }).catch(() => []);
+          for (const h of hist) {
+            if (!h.url || seen.has(h.url)) continue;
+            if (matchesSearchQuery(parsed, h.title || h.url, h.url, "history")) {
+              seen.add(h.url);
+              hits.push({
+                source: "history",
+                id: h.id,
+                parentTitle: "Browser History",
+                t: h.lastVisitTime || Date.now(),
+                kind: "history",
+                tab: { url: h.url, title: h.title || h.url },
+              });
+            }
           }
         }
       }
@@ -1040,6 +1129,395 @@ export function createRpcHandlers(deps: HandlerDeps): RpcHandlerMap {
       }
       await chrome.sessions.restore(sessionId);
       return { ok: true };
+    },
+
+    async listTrash() {
+      const [metas, cols] = await Promise.all([getMetaIndex(), getAllCollections()]);
+      return {
+        snapshots: metas.filter((m) => m.deletedAt != null).sort((a, b) => (b.deletedAt || 0) - (a.deletedAt || 0)),
+        collections: cols.filter((c) => c.deletedAt != null).sort((a, b) => (b.deletedAt || 0) - (a.deletedAt || 0)),
+      };
+    },
+
+    async restoreFromTrash({ kind, ids }) {
+      if (kind === "snapshot") {
+        await restoreSnapshots(ids);
+      } else {
+        for (const id of ids) {
+          await restoreCollectionFromDb(id);
+        }
+      }
+      return true;
+    },
+
+    async emptyTrash() {
+      const [metas, cols] = await Promise.all([getMetaIndex(), getAllCollections()]);
+      const snapIds = metas.filter((m) => m.deletedAt != null).map((m) => m.id);
+      const colIds = cols.filter((c) => c.deletedAt != null).map((c) => c.id);
+      if (snapIds.length > 0) await deleteSnapshots(snapIds, true);
+      for (const id of colIds) await deleteCollection(id, true);
+      return { snapshots: snapIds.length, collections: colIds.length };
+    },
+
+    async snoozeTab(req) {
+      return snoozeTab(req);
+    },
+
+    async listSnoozedTabs() {
+      return listSnoozedTabs();
+    },
+
+    async wakeSnoozedTab({ id }) {
+      return wakeSnoozedTab(id);
+    },
+
+    async cancelSnoozedTab({ id }) {
+      return cancelSnoozedTab(id);
+    },
+
+    async groupByCategory({ windowId, useAi = true } = {}) {
+      const targetWinId =
+        windowId ?? (await chrome.windows.getLastFocused().catch(() => null))?.id;
+      const tabs = await chrome.tabs.query(targetWinId != null ? { windowId: targetWinId } : { currentWindow: true });
+      const candidates: ClassifiableTab[] = [];
+      for (const t of tabs) {
+        if (t.id == null || t.pinned) continue;
+        const u = t.pendingUrl || t.url || "";
+        if (!isRestorable(u)) continue;
+        candidates.push({ id: t.id, url: u, title: t.title || u });
+      }
+      if (candidates.length === 0) return { grouped: 0, groupCount: 0, usedAi: false };
+
+      const corrections = await getCategoryCorrections();
+      const byCategory = new Map<string, number[]>();
+      const remaining: ClassifiableTab[] = [];
+
+      for (const tab of candidates) {
+        const domain = extractDomain(tab.url).toLowerCase();
+        const corr =
+          corrections.find((c) => c.url === tab.url) ||
+          corrections.find((c) => c.domain === domain);
+        if (corr) {
+          const list = byCategory.get(corr.correctedCategory) || [];
+          list.push(tab.id);
+          byCategory.set(corr.correctedCategory, list);
+        } else {
+          remaining.push(tab);
+        }
+      }
+
+      const { matched, unmatched } = applyHeuristicsToItems(remaining);
+      for (const m of matched) {
+        const list = byCategory.get(m.target) || [];
+        list.push(m.item.id);
+        byCategory.set(m.target, list);
+      }
+
+      let usedAi = false;
+      if (useAi && unmatched.length > 0) {
+        const aiMap = await classifyWithOnDeviceAi(unmatched);
+        if (aiMap.size > 0) usedAi = true;
+        for (const tab of unmatched) {
+          const cat = aiMap.get(tab.id);
+          if (cat) {
+            const list = byCategory.get(cat) || [];
+            list.push(tab.id);
+            byCategory.set(cat, list);
+          }
+        }
+      }
+
+      let grouped = 0;
+      let groupCount = 0;
+      for (const [category, ids] of byCategory.entries()) {
+        if (ids.length < 2) continue;
+        try {
+          const gid = await chrome.tabs.group({
+            tabIds: ids as [number, ...number[]],
+          });
+          if (typeof chrome?.tabGroups?.update === "function" && typeof gid === "number") {
+            const color = CATEGORY_COLOR_MAP[category];
+            await chrome.tabGroups
+              .update(gid, color ? { title: category, color } : { title: category })
+              .catch(() => {});
+          }
+          grouped += ids.length;
+          groupCount += 1;
+        } catch {
+          // ignore individual group errors
+        }
+      }
+      return { grouped, groupCount, usedAi };
+    },
+
+    async recordCategoryCorrection({ url, originalCategory, correctedCategory }) {
+      await recordCategoryCorrection(url, originalCategory, correctedCategory);
+      return true;
+    },
+
+    async getOnDeviceAiStatus() {
+      return { status: await getOnDeviceAiStatus() };
+    },
+
+    async getTabOverload({ windowId } = {}) {
+      const targetWinId =
+        windowId ?? (await chrome.windows.getLastFocused().catch(() => null))?.id;
+      const tabs = await chrome.tabs.query(targetWinId != null ? { windowId: targetWinId } : { currentWindow: true });
+      return computeTabOverload(tabs);
+    },
+
+    async findDuplicateOpenTabs() {
+      const s = await getSettings();
+      const wins = await chrome.windows.getAll({ populate: true, windowTypes: ["normal"] });
+      return findDuplicateOpenTabGroups(
+        wins.map((w) => ({ id: w.id, tabs: w.tabs || [] })),
+        { stripTracking: s.dedupeStripTrackingParams, rules: s.dedupeUrlRules }
+      );
+    },
+
+    async closeTabIds({ tabIds }) {
+      const valid = tabIds.filter((id) => typeof id === "number");
+      if (valid.length > 0) {
+        await chrome.tabs.remove(valid).catch(() => {});
+        void incrementLocalStats({ dupesClosedCount: valid.length });
+      }
+      return { closed: valid.length };
+    },
+
+    async groupByLastAccess({ windowId } = {}) {
+      if (typeof chrome?.tabs?.group !== "function") {
+        throw new Error("Tab groups API is not available in this browser.");
+      }
+      const targetWinId = windowId ?? (await chrome.windows.getLastFocused().catch(() => null))?.id;
+      if (targetWinId == null) return { grouped: 0, groupCount: 0 };
+      const tabs = await chrome.tabs.query({ windowId: targetWinId });
+      await chrome.storage?.session
+        ?.set({
+          lastAutoGroupSnapshot: {
+            windowId: targetWinId,
+            tabs: tabs
+              .filter((t) => t.id != null && !t.pinned)
+              .map((t) => ({ id: t.id!, index: t.index, groupId: t.groupId ?? -1 })),
+          },
+        })
+        .catch(() => {});
+
+      const now = Date.now();
+      const buckets: Array<{ label: string; color: TabGroupColor; ids: number[] }> = [
+        { label: "Active (< 1h)", color: "green", ids: [] },
+        { label: "Today (< 24h)", color: "blue", ids: [] },
+        { label: "Older (1–7d)", color: "yellow", ids: [] },
+        { label: "Stale (> 7d)", color: "grey", ids: [] },
+      ];
+      for (const t of tabs) {
+        if (t.id == null || t.pinned) continue;
+        const u = t.pendingUrl || t.url || "";
+        if (!isRestorable(u)) continue;
+        const lastAcc = (t as { lastAccessed?: number }).lastAccessed ?? now;
+        const ageMs = now - lastAcc;
+        if (ageMs < 3600_000) buckets[0].ids.push(t.id);
+        else if (ageMs < 86400_000) buckets[1].ids.push(t.id);
+        else if (ageMs < 7 * 86400_000) buckets[2].ids.push(t.id);
+        else buckets[3].ids.push(t.id);
+      }
+      let grouped = 0;
+      let groupCount = 0;
+      for (const b of buckets) {
+        if (b.ids.length < 2) continue;
+        try {
+          const gid = await chrome.tabs.group({ tabIds: b.ids as [number, ...number[]] });
+          if (typeof chrome?.tabGroups?.update === "function" && typeof gid === "number") {
+            await chrome.tabGroups.update(gid, { title: b.label, color: b.color }).catch(() => {});
+          }
+          grouped += b.ids.length;
+          groupCount++;
+        } catch {
+          // ignore
+        }
+      }
+      return { grouped, groupCount };
+    },
+
+    async toggleCollapseAllGroups({ windowId } = {}) {
+      if (typeof chrome?.tabGroups?.query !== "function") return { collapsed: false, count: 0 };
+      const targetWinId = windowId ?? (await chrome.windows.getLastFocused().catch(() => null))?.id;
+      const groups = await chrome.tabGroups.query(targetWinId != null ? { windowId: targetWinId } : {});
+      if (!groups.length) return { collapsed: false, count: 0 };
+      const anyExpanded = groups.some((g) => !g.collapsed);
+      const nextCollapsed = anyExpanded;
+      for (const g of groups) {
+        await chrome.tabGroups.update(g.id, { collapsed: nextCollapsed }).catch(() => {});
+      }
+      return { collapsed: nextCollapsed, count: groups.length };
+    },
+
+    async undoLastAutoGroup({ windowId } = {}) {
+      const res = (await chrome.storage?.session?.get("lastAutoGroupSnapshot").catch(() => ({}))) as
+        | { lastAutoGroupSnapshot?: { windowId: number; tabs: Array<{ id: number; index: number; groupId: number }> } }
+        | undefined;
+      const snap = res?.lastAutoGroupSnapshot;
+      if (!snap || (windowId != null && snap.windowId !== windowId)) return { restored: false };
+      for (const item of snap.tabs) {
+        if (item.groupId >= 0) {
+          await chrome.tabs.group({ tabIds: [item.id], groupId: item.groupId }).catch(() => {});
+        } else {
+          await chrome.tabs.ungroup(item.id).catch(() => {});
+        }
+        await chrome.tabs.move(item.id, { index: item.index }).catch(() => {});
+      }
+      await chrome.storage?.session?.remove("lastAutoGroupSnapshot").catch(() => {});
+      return { restored: true };
+    },
+
+    async renameOpenTab({ tabId, title }) {
+      const hasScripting = await chrome.permissions.contains({ permissions: ["scripting"] }).catch(() => false);
+      if (!hasScripting) throw new Error("Scripting permission is required to rename live tabs.");
+      const clean = String(title || "").trim().slice(0, 120);
+      if (!clean) return { ok: false };
+      await chrome.scripting.executeScript({
+        target: { tabId },
+        func: (newTitle: string) => {
+          document.title = newTitle;
+        },
+        args: [clean],
+      });
+      return { ok: true };
+    },
+
+    async keepOnlyTabs({ keepTabIds, windowId }) {
+      const s = await getSettings();
+      const targetWinId = windowId ?? (await chrome.windows.getLastFocused().catch(() => null))?.id;
+      if (targetWinId == null) return { closedCount: 0 };
+      const tabs = await chrome.tabs.query({ windowId: targetWinId });
+      const keepSet = new Set(keepTabIds);
+      const toClose = tabs.filter((t) => {
+        if (t.id == null || keepSet.has(t.id) || t.pinned) return false;
+        const u = t.pendingUrl || t.url || "";
+        return isRestorable(u) && !u.startsWith(chrome.runtime.getURL(""));
+      });
+      if (!toClose.length) return { closedCount: 0 };
+      const now = Date.now();
+      const col = await putCollection({
+        id: uid(),
+        parentFolderId: null,
+        kind: "group",
+        title: `Saved · ${new Date(now).toLocaleTimeString()}`,
+        color: "#0EA5E9",
+        createdAt: now,
+        updatedAt: now,
+        order: 0,
+        tags: ["keep-only"],
+        items: toClose.map((t) => ({
+          id: uid(),
+          url: t.pendingUrl || t.url || "",
+          title: t.title || t.url || "",
+          favIconUrl: t.favIconUrl,
+          addedAt: now,
+        })),
+      });
+      const ids = toClose.map((t) => t.id!).filter((id) => typeof id === "number");
+      if (s.closeTabsAfterCapture && ids.length > 0) {
+        await chrome.tabs.remove(ids).catch(() => {});
+      }
+      void incrementLocalStats({ tabsSavedCount: toClose.length });
+      return { closedCount: s.closeTabsAfterCapture ? ids.length : 0, collectionId: col.id };
+    },
+
+    async mergeOpenTabsToCollection({ collectionId, closeTabs = true, windowId }) {
+      const col = await getCollection(collectionId);
+      if (!col) throw new Error("Collection not found");
+      const s = await getSettings();
+      const targetWinId = windowId ?? (await chrome.windows.getLastFocused().catch(() => null))?.id;
+      if (targetWinId == null) return { added: 0, closed: 0 };
+      const tabs = await chrome.tabs.query({ windowId: targetWinId });
+      const existingNorms = new Set(
+        col.items.map((it) => normalizeUrlForDedupe(it.url, { stripTracking: s.dedupeStripTrackingParams, rules: s.dedupeUrlRules }))
+      );
+      const addedItems: CollectionRecord["items"] = [];
+      const closeIds: number[] = [];
+      const now = Date.now();
+      for (const t of tabs) {
+        if (t.id == null || t.pinned) continue;
+        const u = t.pendingUrl || t.url || "";
+        if (!isRestorable(u) || u.startsWith(chrome.runtime.getURL(""))) continue;
+        const norm = normalizeUrlForDedupe(u, { stripTracking: s.dedupeStripTrackingParams, rules: s.dedupeUrlRules });
+        if (!existingNorms.has(norm)) {
+          existingNorms.add(norm);
+          addedItems.push({
+            id: uid(),
+            url: u,
+            title: t.title || u,
+            favIconUrl: t.favIconUrl,
+            addedAt: now,
+          });
+        }
+        closeIds.push(t.id);
+      }
+      if (addedItems.length > 0) {
+        await putCollection({ ...col, items: [...col.items, ...addedItems], updatedAt: now });
+        void incrementLocalStats({ tabsSavedCount: addedItems.length });
+      }
+      if (closeTabs && closeIds.length > 0) {
+        await chrome.tabs.remove(closeIds).catch(() => {});
+      }
+      return { added: addedItems.length, closed: closeTabs ? closeIds.length : 0 };
+    },
+
+    async pauseSuspender({ minutes }) {
+      const pausedUntil = minutes > 0 ? Date.now() + minutes * 60_000 : 0;
+      await saveSettings({ suspenderPausedUntil: pausedUntil });
+      return { pausedUntil };
+    },
+
+    async getSessionWhitelist() {
+      return getSessionWhitelist();
+    },
+
+    async toggleSessionWhitelist({ domain }) {
+      return toggleSessionWhitelistDomain(domain);
+    },
+
+    async discardTabsScope({ scope, windowId }) {
+      return { count: await discardTabsByScope(scope, windowId) };
+    },
+
+    async getWindowMeta() {
+      const wins = await chrome.windows.getAll({ populate: true, windowTypes: ["normal"] }).catch(() => []);
+      const res = (await chrome.storage.local.get("windowMetaByHash")) as {
+        windowMetaByHash?: Record<string, { name?: string; color?: string; updatedAt: number }>;
+      };
+      const byHash = res.windowMetaByHash || {};
+      const out: Record<string, { name?: string; color?: string }> = {};
+      for (const w of wins) {
+        if (w.id == null) continue;
+        const urls = (w.tabs || []).map((t) => t.pendingUrl || t.url || "").filter(isRestorable);
+        const hash = computeWindowHash(urls);
+        if (byHash[hash]) out[String(w.id)] = { name: byHash[hash].name, color: byHash[hash].color };
+      }
+      return out;
+    },
+
+    async setWindowMeta({ windowId, name, color }) {
+      const win = await chrome.windows.get(windowId, { populate: true }).catch(() => null);
+      if (!win) return false;
+      const urls = (win.tabs || []).map((t) => t.pendingUrl || t.url || "").filter(isRestorable);
+      const hash = computeWindowHash(urls);
+      const res = (await chrome.storage.local.get("windowMetaByHash")) as {
+        windowMetaByHash?: Record<string, { name?: string; color?: string; updatedAt: number }>;
+      };
+      const byHash = { ...(res.windowMetaByHash || {}) };
+      if (!name?.trim() && !color) {
+        delete byHash[hash];
+      } else {
+        byHash[hash] = { name: name?.trim().slice(0, 60), color, updatedAt: Date.now() };
+      }
+      await chrome.storage.local.set({ windowMetaByHash: byHash });
+      return true;
+    },
+
+    async getLocalStats() {
+      const res = (await chrome.storage.local.get("localStats")) as { localStats?: import("../shared/types").LocalStats };
+      return res.localStats || { tabsSavedCount: 0, tabsSuspendedCount: 0, dupesClosedCount: 0 };
     },
   };
 }

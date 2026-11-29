@@ -28,6 +28,7 @@ import {
   Upload,
   X,
 } from "lucide-react";
+import { computeTabOverload } from "../../shared/auto-organize.ts";
 import { BackupPermissionBanner, BuyMeACoffeeButton, FeedbackDialog, HeaderAccountButton, HeaderSleepButton, QuickIntervalButton } from "../../components/HeaderExtras.tsx";
 import { EmptyStateCard, OnboardingCard } from "../../components/OnboardingCard.tsx";
 import { Button, Checkbox, DashboardSkeleton, GlobalTooltip, Input, Select, TabFavicon, cn } from "../../components/ui.tsx";
@@ -320,8 +321,8 @@ export function DashboardApp() {
       {/* Pinned Top Bar */}
       <header className="min-h-[52px] px-3 sm:px-4 py-1.5 bg-[var(--st-surface)] border-b border-[var(--st-border)] flex flex-wrap items-center justify-between gap-2 sm:gap-4 shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
-          <img src="icons/logo.svg" alt="TabVault" className="w-6 h-6 rounded shrink-0" />
-          <span className="font-bold text-[15px] tracking-tight truncate">TabVault</span>
+          <img src="icons/logo.svg" alt="Kibo" className="w-6 h-6 rounded shrink-0" />
+          <span className="font-bold text-[15px] tracking-tight truncate">Kibo</span>
         </div>
 
         <div className="order-3 md:order-2 w-full md:w-auto md:flex-1 max-w-xl relative">
@@ -471,7 +472,7 @@ export function DashboardApp() {
                   onDragOver={
                     isColNav
                       ? (e) => {
-                          if (e.dataTransfer.types.includes("application/x-tabvault-tab")) {
+                          if (e.dataTransfer.types.includes("application/x-kibo-tab")) {
                             e.preventDefault();
                             setDragOverCollectionsNav(true);
                           }
@@ -490,7 +491,7 @@ export function DashboardApp() {
                       ? (e) => {
                           e.preventDefault();
                           setDragOverCollectionsNav(false);
-                          const raw = e.dataTransfer.getData("application/x-tabvault-tab");
+                          const raw = e.dataTransfer.getData("application/x-kibo-tab");
                           if (!raw) return;
                           try {
                             const tab = JSON.parse(raw) as {
@@ -827,8 +828,8 @@ export function DashboardApp() {
                         disabled={ctrl.busy}
                         title={
                           settings.mirrorToBookmarks
-                            ? "Collections are mirrored to Other Bookmarks > TabVault for Chrome Mobile (click to disable)"
-                            : "Mirror collections to Other Bookmarks > TabVault so you can access them on Chrome Mobile"
+                            ? "Collections are mirrored to Other Bookmarks > Kibo for Chrome Mobile (click to disable)"
+                            : "Mirror collections to Other Bookmarks > Kibo so you can access them on Chrome Mobile"
                         }
                         onClick={async () => {
                           const next = !settings.mirrorToBookmarks;
@@ -843,7 +844,7 @@ export function DashboardApp() {
                           await ctrl.loadAll();
                           ctrl.notify(
                             next
-                              ? "Synced to Other Bookmarks > TabVault for Chrome Mobile"
+                              ? "Synced to Other Bookmarks > Kibo for Chrome Mobile"
                               : "Mobile bookmarks mirror disabled"
                           );
                         }}
@@ -1212,8 +1213,51 @@ export function DashboardApp() {
                               <span className="text-[12px] text-[var(--st-muted)] tabular-nums">
                                 {plural(win.tabs.length, "tab")}
                               </span>
+                              {(() => {
+                                const overload = computeTabOverload(
+                                  win.tabs.map((t) => ({
+                                    pinned: t.pinned,
+                                    groupId: t.groupKey != null ? 1 : -1,
+                                  }))
+                                );
+                                if (overload.band === "green") return null;
+                                return (
+                                  <span
+                                    className={cn(
+                                      "text-[11px] font-medium px-1.5 py-0.5 rounded-full tabular-nums",
+                                      overload.band === "red"
+                                        ? "bg-red-500/10 text-red-600 dark:text-red-400"
+                                        : "bg-amber-500/10 text-amber-700 dark:text-amber-400"
+                                    )}
+                                    title={`${overload.looseCount} ungrouped, unpinned tabs in this window`}
+                                  >
+                                    {overload.looseCount} loose
+                                  </span>
+                                );
+                              })()}
                             </div>
                             <div className="flex items-center gap-1.5">
+                              {!((win.groups?.length ?? 0) > 0 || win.tabs.some((t) => t.groupKey != null)) && (
+                                <Button
+                                  variant="outline"
+                                  onClick={() =>
+                                    void sendBg("groupByCategory", { windowId: win.id })
+                                      .then(async (res) => {
+                                        await ctrl.loadAll();
+                                        ctrl.notify(
+                                          res.grouped > 0
+                                            ? `Grouped ${plural(res.grouped, "tab")} into ${plural(res.groupCount, "topic")}.`
+                                            : "Not enough matching tabs to group by topic."
+                                        );
+                                      })
+                                      .catch((err) => ctrl.notify(String((err as Error)?.message || err)))
+                                  }
+                                  disabled={ctrl.busy}
+                                  title="Auto-group tabs in this window by topic using local rules and on-device AI"
+                                >
+                                  Group by Topic
+                                </Button>
+                              )}
                               <Button
                                 variant="outline"
                                 onClick={() => void ctrl.handleGroupWindowByDomain(win.id)}
@@ -1293,7 +1337,7 @@ export function DashboardApp() {
                                     onDragStart={(e) => {
                                       e.dataTransfer.effectAllowed = "copy";
                                       e.dataTransfer.setData(
-                                        "application/x-tabvault-tab",
+                                        "application/x-kibo-tab",
                                         JSON.stringify({
                                           url: tab.url,
                                           title: tab.title,
@@ -1540,7 +1584,7 @@ export function DashboardApp() {
                     <EmptyStateCard
                       icon={<History className="w-5 h-5" />}
                       title="Allow Recently Closed Tabs"
-                      description="Grant the optional Sessions permission so TabVault can list and reopen individual tabs or windows you recently closed."
+                      description="Grant the optional Sessions permission so Kibo can list and reopen individual tabs or windows you recently closed."
                       primaryLabel="Allow Recently Closed"
                       onPrimary={async () => {
                         const ok = chrome.permissions?.request
@@ -1569,7 +1613,15 @@ export function DashboardApp() {
                           <div className="flex items-center gap-2.5 min-w-0 flex-1">
                             {item.url ? <TabFavicon url={item.url} title={item.title} /> : <Monitor className="w-4 h-4 text-[var(--st-muted)] shrink-0" />}
                             <div className="min-w-0 flex-1">
-                              <div className="text-[13px] font-semibold truncate">{item.title}</div>
+                              <div className="text-[13px] font-semibold truncate flex items-center gap-1.5">
+                                <span className="truncate">{item.title}</span>
+                                <span
+                                  title="Full back/forward history and scroll position available via Chrome Sessions"
+                                  className="text-[11px] shrink-0"
+                                >
+                                  🌿
+                                </span>
+                              </div>
                               <div className="text-[11.5px] text-[var(--st-muted)] truncate tabular-nums">
                                 {item.url ? `${formatTabDisplayUrl(item.url, urlMode)} · ` : ""}
                                 {formatTimestamp(item.lastModified, tsMode)}
@@ -1599,7 +1651,7 @@ export function DashboardApp() {
                 ) : activeSection === "auto" ? (
                   visibleSnapshots.length === 0 ? (
                     <div className="py-12 text-center text-[13px] text-[var(--st-muted)]">
-                      No auto-saves yet. TabVault saves your open windows automatically as you browse.
+                      No auto-saves yet. Kibo saves your open windows automatically as you browse.
                     </div>
                   ) : (
                     <div className="space-y-4">
@@ -1731,7 +1783,7 @@ export function DashboardApp() {
               </Dialog.Close>
             </div>
             <Dialog.Description className="sr-only">
-              Overview of TabVault default auto-save, crash recovery, and optional tools.
+              Overview of Kibo default auto-save, crash recovery, and optional tools.
             </Dialog.Description>
 
             <div className="space-y-3 text-[12.5px]">

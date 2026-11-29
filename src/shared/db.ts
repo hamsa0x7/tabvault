@@ -10,7 +10,7 @@ import type {
   SnapshotMeta,
 } from "./types.ts";
 
-interface TabVaultDB extends DBSchema {
+interface KiboDB extends DBSchema {
   snapshots: {
     key: string;
     value: SessionSnapshot;
@@ -38,11 +38,11 @@ interface TabVaultDB extends DBSchema {
   };
 }
 
-let dbPromise: Promise<IDBPDatabase<TabVaultDB>> | null = null;
-let shadowDbPromise: Promise<IDBPDatabase<TabVaultDB>> | null = null;
+let dbPromise: Promise<IDBPDatabase<KiboDB>> | null = null;
+let shadowDbPromise: Promise<IDBPDatabase<KiboDB>> | null = null;
 
-function openTabVaultStore(name: string): Promise<IDBPDatabase<TabVaultDB>> {
-  return openDB<TabVaultDB>(name, 1, {
+function openKiboStore(name: string): Promise<IDBPDatabase<KiboDB>> {
+  return openDB<KiboDB>(name, 1, {
     upgrade(db) {
       if (!db.objectStoreNames.contains("snapshots")) {
         const snapStore = db.createObjectStore("snapshots", { keyPath: "id" });
@@ -65,21 +65,21 @@ function openTabVaultStore(name: string): Promise<IDBPDatabase<TabVaultDB>> {
   });
 }
 
-export function getDB(): Promise<IDBPDatabase<TabVaultDB>> {
+export function getDB(): Promise<IDBPDatabase<KiboDB>> {
   if (!dbPromise) {
-    dbPromise = openTabVaultStore("tabvault");
+    dbPromise = openKiboStore("kibo");
   }
   return dbPromise;
 }
 
-function getShadowDB(): Promise<IDBPDatabase<TabVaultDB>> {
+function getShadowDB(): Promise<IDBPDatabase<KiboDB>> {
   if (!shadowDbPromise) {
-    shadowDbPromise = openTabVaultStore("tabvault_shadow");
+    shadowDbPromise = openKiboStore("kibo_shadow");
   }
   return shadowDbPromise;
 }
 
-async function mirrorToShadow(fn: (db: IDBPDatabase<TabVaultDB>) => Promise<void>): Promise<void> {
+async function mirrorToShadow(fn: (db: IDBPDatabase<KiboDB>) => Promise<void>): Promise<void> {
   try {
     const shadow = await getShadowDB();
     await fn(shadow);
@@ -343,7 +343,7 @@ export async function setMetaIndex(idx: SnapshotMeta[]): Promise<void> {
 
 function emitUiUpdated(): void {
   if (typeof chrome !== "undefined" && chrome.runtime?.sendMessage) {
-    void chrome.runtime.sendMessage({ type: "tabvault:updated" }).catch(() => {});
+    void chrome.runtime.sendMessage({ type: "kibo:updated" }).catch(() => {});
   }
 }
 
@@ -410,7 +410,7 @@ export async function getSnapshotsByKind(kind: SessionSnapshot["kind"]): Promise
 export async function forEachSnapshotDesc(
   visitor: (snap: SessionSnapshot) => boolean | void
 ): Promise<void> {
-  const iterate = async (db: IDBPDatabase<TabVaultDB>) => {
+  const iterate = async (db: IDBPDatabase<KiboDB>) => {
     const tx = db.transaction("snapshots", "readonly");
     let cursor = await tx.store.index("by-t").openCursor(null, "prev");
     while (cursor) {
@@ -430,23 +430,80 @@ export async function forEachSnapshotDesc(
   }
 }
 
-export async function deleteSnapshots(ids: string[]): Promise<void> {
+export async function deleteSnapshots(ids: string[], permanent = false): Promise<void> {
   if (!ids.length) return;
   const db = await getDB();
+  const now = Date.now();
+  const updatedMetas = new Map<string, SnapshotMeta>();
   const tx = db.transaction("snapshots", "readwrite");
   for (const id of ids) {
-    await tx.store.delete(id);
+    if (permanent) {
+      await tx.store.delete(id);
+    } else {
+      const snap = await tx.store.get(id);
+      if (snap) {
+        snap.deletedAt = now;
+        await tx.store.put(snap);
+        updatedMetas.set(id, metaOf(snap));
+      }
+    }
   }
   await tx.done;
   void mirrorToShadow(async (s) => {
     const stx = s.transaction("snapshots", "readwrite");
-    for (const id of ids) await stx.store.delete(id);
+    for (const id of ids) {
+      if (permanent) {
+        await stx.store.delete(id);
+      } else {
+        const snap = await stx.store.get(id);
+        if (snap) {
+          snap.deletedAt = now;
+          await stx.store.put(snap);
+        }
+      }
+    }
     await stx.done;
   });
   const drop = new Set(ids);
   await withIdxLock(async () => {
-    const idx = (await getMetaIndex()).filter((m) => !drop.has(m.id));
-    await setMetaIndex(idx);
+    const idx = await getMetaIndex();
+    const next = permanent
+      ? idx.filter((m) => !drop.has(m.id))
+      : idx.map((m) => (updatedMetas.has(m.id) ? updatedMetas.get(m.id)! : m));
+    await setMetaIndex(next);
+  });
+  emitUiUpdated();
+}
+
+export async function restoreSnapshots(ids: string[]): Promise<void> {
+  if (!ids.length) return;
+  const db = await getDB();
+  const updatedMetas = new Map<string, SnapshotMeta>();
+  const tx = db.transaction("snapshots", "readwrite");
+  for (const id of ids) {
+    const snap = await tx.store.get(id);
+    if (snap && snap.deletedAt) {
+      delete snap.deletedAt;
+      await tx.store.put(snap);
+      updatedMetas.set(id, metaOf(snap));
+    }
+  }
+  await tx.done;
+  void mirrorToShadow(async (s) => {
+    const stx = s.transaction("snapshots", "readwrite");
+    for (const id of ids) {
+      const snap = await stx.store.get(id);
+      if (snap && snap.deletedAt) {
+        delete snap.deletedAt;
+        await stx.store.put(snap);
+      }
+    }
+    await stx.done;
+  });
+  await withIdxLock(async () => {
+    const idx = await getMetaIndex();
+    const next = idx.map((m) => (updatedMetas.has(m.id) ? updatedMetas.get(m.id)! : m));
+    await setMetaIndex(next);
   });
   emitUiUpdated();
 }
@@ -492,13 +549,58 @@ export async function putCollection(col: CollectionRecord): Promise<CollectionRe
   return col;
 }
 
-export async function deleteCollection(id: string): Promise<void> {
+export async function deleteCollection(id: string, permanent = false): Promise<void> {
   const db = await getDB();
-  await db.delete("collections", id);
+  const now = Date.now();
+  if (permanent) {
+    await db.delete("collections", id);
+  } else {
+    const col = await db.get("collections", id);
+    if (col) {
+      col.deletedAt = now;
+      await db.put("collections", col);
+    }
+  }
   void mirrorToShadow(async (s) => {
-    await s.delete("collections", id);
+    if (permanent) {
+      await s.delete("collections", id);
+    } else {
+      const col = await s.get("collections", id);
+      if (col) {
+        col.deletedAt = now;
+        await s.put("collections", col);
+      }
+    }
   });
   emitUiUpdated();
+}
+
+export async function restoreCollection(id: string): Promise<void> {
+  const db = await getDB();
+  const col = await db.get("collections", id);
+  if (col && col.deletedAt) {
+    delete col.deletedAt;
+    await db.put("collections", col);
+    void mirrorToShadow(async (s) => {
+      await s.put("collections", col);
+    });
+    emitUiUpdated();
+  }
+}
+
+export async function purgeExpiredTrash(maxAgeDays = 30): Promise<{ snapshots: number; collections: number }> {
+  const cutoff = Date.now() - maxAgeDays * 86_400_000;
+  const metas = await getMetaIndex();
+  const expiredSnapIds = metas.filter((m) => m.deletedAt != null && m.deletedAt < cutoff).map((m) => m.id);
+  if (expiredSnapIds.length > 0) {
+    await deleteSnapshots(expiredSnapIds, true);
+  }
+  const cols = await getAllCollections();
+  const expiredColIds = cols.filter((c) => c.deletedAt != null && c.deletedAt < cutoff).map((c) => c.id);
+  for (const cid of expiredColIds) {
+    await deleteCollection(cid, true);
+  }
+  return { snapshots: expiredSnapIds.length, collections: expiredColIds.length };
 }
 
 export async function getSyncTombstones(): Promise<Record<string, number>> {

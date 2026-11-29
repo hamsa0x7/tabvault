@@ -10,7 +10,7 @@ export async function syncCollectionsToBookmarks(): Promise<void> {
   const otherFolder = tree[0]?.children?.find((c) => c.id === "2") || tree[0]?.children?.[1] || tree[0];
   if (!otherFolder) return;
 
-  const existing = (otherFolder.children || []).find((c) => c.title === "TabVault");
+  const existing = (otherFolder.children || []).find((c) => c.title === "Kibo");
   let rootId: string;
   if (existing) {
     const children = await chrome.bookmarks.getChildren(existing.id);
@@ -19,7 +19,7 @@ export async function syncCollectionsToBookmarks(): Promise<void> {
     }
     rootId = existing.id;
   } else {
-    const created = await chrome.bookmarks.create({ parentId: otherFolder.id, title: "TabVault" });
+    const created = await chrome.bookmarks.create({ parentId: otherFolder.id, title: "Kibo" });
     rootId = created.id;
   }
 

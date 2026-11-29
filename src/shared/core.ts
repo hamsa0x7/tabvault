@@ -1,4 +1,5 @@
 import type {
+  DedupeUrlRule,
   RecoveryState,
   SavedTab,
   SavedTabGroup,
@@ -6,6 +7,7 @@ import type {
   SessionSnapshot,
   Settings,
   SnapshotMeta,
+  SuspenderActiveHours,
   TabGroupColor,
 } from "./types.ts";
 
@@ -170,6 +172,7 @@ export function metaOf(s: SessionSnapshot): SnapshotMeta {
     deviceName: s.deviceName,
     tags: s.tags,
     startupRegistered: s.startupRegistered,
+    deletedAt: s.deletedAt,
     w: s.windows.length,
     n: countTabs(s.windows),
   };
@@ -378,12 +381,75 @@ export function windowOverlapRatio(savedUrls: string[], openUrls: string[]): num
   return hit / want.size;
 }
 
-/** Find duplicate open tab IDs across windows, keeping the first (or pinned/active) occurrence. */
-export function findDuplicateOpenTabIds(
-  windows: Array<{ tabs: Array<{ id?: number; url?: string; pendingUrl?: string; pinned?: boolean; active?: boolean }> }>
-): number[] {
-  const allTabs = windows.flatMap((w) => w.tabs);
-  // Sort so pinned and active tabs are kept first
+const TRACKING_PARAMS = new Set([
+  "utm_source",
+  "utm_medium",
+  "utm_campaign",
+  "utm_term",
+  "utm_content",
+  "utm_id",
+  "fbclid",
+  "gclid",
+  "dclid",
+  "msclkid",
+  "mc_cid",
+  "mc_eid",
+  "igshid",
+  "ref",
+  "ref_src",
+]);
+
+/** Normalize a URL for duplicate comparison, stripping tracking params and applying per-prefix rules. */
+export function normalizeUrlForDedupe(
+  rawUrl: string,
+  opts?: { stripTracking?: boolean; rules?: DedupeUrlRule[] }
+): string {
+  if (!rawUrl) return "";
+  try {
+    const parsed = new URL(rawUrl);
+    const matchingRule = (opts?.rules || []).find(
+      (r) => r.prefix && rawUrl.toLowerCase().startsWith(r.prefix.toLowerCase())
+    );
+    if (matchingRule?.ignoreHash) parsed.hash = "";
+    if (matchingRule?.ignoreQuery) {
+      parsed.search = "";
+    } else if (opts?.stripTracking !== false && parsed.search) {
+      for (const key of Array.from(parsed.searchParams.keys())) {
+        if (TRACKING_PARAMS.has(key.toLowerCase()) || key.toLowerCase().startsWith("utm_")) {
+          parsed.searchParams.delete(key);
+        }
+      }
+    }
+    return parsed.toString();
+  } catch {
+    return rawUrl;
+  }
+}
+
+export interface DuplicateTabEntry {
+  id: number;
+  windowId?: number;
+  title: string;
+  url: string;
+  favIconUrl?: string;
+  pinned?: boolean;
+  active?: boolean;
+}
+
+export interface DuplicateTabGroup {
+  normalizedUrl: string;
+  keep: DuplicateTabEntry;
+  duplicates: DuplicateTabEntry[];
+}
+
+/** Group open duplicate tabs into keep + duplicates pairs for inspection. */
+export function findDuplicateOpenTabGroups(
+  windows: Array<{ id?: number; tabs: Array<{ id?: number; windowId?: number; title?: string; url?: string; pendingUrl?: string; favIconUrl?: string; pinned?: boolean; active?: boolean }> }>,
+  opts?: { stripTracking?: boolean; rules?: DedupeUrlRule[] }
+): DuplicateTabGroup[] {
+  const allTabs = windows.flatMap((w) =>
+    w.tabs.map((t) => ({ ...t, windowId: t.windowId ?? w.id }))
+  );
   const ordered = allTabs
     .map((t, idx) => ({ t, idx }))
     .sort((a, b) => {
@@ -391,18 +457,223 @@ export function findDuplicateOpenTabIds(
       return score(b.t) - score(a.t) || a.idx - b.idx;
     });
 
-  const seen = new Set<string>();
-  const toClose: number[] = [];
+  const byKey = new Map<string, DuplicateTabGroup>();
   for (const { t } of ordered) {
     const u = t.pendingUrl || t.url || "";
-    if (!u || !isRestorable(u)) continue;
-    if (seen.has(u)) {
-      if (t.id != null) toClose.push(t.id);
+    if (!u || !isRestorable(u) || t.id == null) continue;
+    const key = normalizeUrlForDedupe(u, opts);
+    const entry: DuplicateTabEntry = {
+      id: t.id,
+      windowId: t.windowId,
+      title: t.title || u,
+      url: u,
+      favIconUrl: t.favIconUrl,
+      pinned: t.pinned,
+      active: t.active,
+    };
+    const existing = byKey.get(key);
+    if (!existing) {
+      byKey.set(key, { normalizedUrl: key, keep: entry, duplicates: [] });
     } else {
-      seen.add(u);
+      existing.duplicates.push(entry);
     }
   }
-  return toClose;
+  return Array.from(byKey.values()).filter((g) => g.duplicates.length > 0);
+}
+
+/** Find duplicate open tab IDs across windows, keeping the first (or pinned/active) occurrence. */
+export function findDuplicateOpenTabIds(
+  windows: Array<{ tabs: Array<{ id?: number; url?: string; pendingUrl?: string; pinned?: boolean; active?: boolean }> }>,
+  opts?: { stripTracking?: boolean; rules?: DedupeUrlRule[] }
+): number[] {
+  return findDuplicateOpenTabGroups(windows, opts).flatMap((g) => g.duplicates.map((d) => d.id));
+}
+
+/** Unwrap URLs parked by foreign tab suspenders (Auto Tab Discard, Great Suspender, Tablerone, Pinako). */
+export function unwrapForeignSuspenderUrl(rawUrl: string): string {
+  if (!rawUrl || !rawUrl.startsWith("chrome-extension://")) return rawUrl;
+  try {
+    const parsed = new URL(rawUrl);
+    const candidates = ["url", "uri", "u", "target"];
+    for (const key of candidates) {
+      const val = parsed.searchParams.get(key);
+      if (val && isRestorable(val)) return val;
+    }
+    if (parsed.hash && parsed.hash.length > 1) {
+      const hashParams = new URLSearchParams(parsed.hash.slice(1));
+      for (const key of candidates) {
+        const val = hashParams.get(key);
+        if (val && isRestorable(val)) return val;
+      }
+    }
+  } catch {
+    // ignore malformed URLs
+  }
+  return rawUrl;
+}
+
+export interface SearchClause {
+  negated: boolean;
+  field: "any" | "title" | "url" | "source";
+  text: string;
+  regex?: RegExp;
+}
+
+export interface ParsedSearchQuery {
+  orBranches: SearchClause[][];
+}
+
+/** Parse a search query supporting `t:`, `u:`, `s:saved`/`-s:open`, `-negation`, `"exact"`, `/regex/`, and `OR`. */
+export function parseSearchQuery(raw: string): ParsedSearchQuery {
+  const tokens: string[] = [];
+  const tokenRe = /-?(?:[tus]:)?(?:"[^"]*"|\/(?:\\.|[^/])+\/[gimsuy]*|\S+)/gi;
+  let m: RegExpExecArray | null;
+  while ((m = tokenRe.exec(raw)) !== null) {
+    tokens.push(m[0]);
+  }
+  const orBranches: SearchClause[][] = [[]];
+  for (const tok of tokens) {
+    if (tok === "OR") {
+      if (orBranches[orBranches.length - 1].length > 0) orBranches.push([]);
+      continue;
+    }
+    let rest = tok;
+    let negated = false;
+    if (rest.startsWith("-") && rest.length > 1) {
+      negated = true;
+      rest = rest.slice(1);
+    }
+    let field: SearchClause["field"] = "any";
+    if (/^[tus]:/i.test(rest)) {
+      const prefix = rest[0].toLowerCase();
+      field = prefix === "t" ? "title" : prefix === "u" ? "url" : "source";
+      rest = rest.slice(2);
+    }
+    if (rest.startsWith('"') && rest.endsWith('"') && rest.length >= 2) {
+      rest = rest.slice(1, -1);
+    }
+    let regex: RegExp | undefined;
+    const regexMatch = /^\/((?:\\.|[^/])+)\/([gimsuy]*)$/.exec(rest);
+    if (regexMatch) {
+      try {
+        regex = new RegExp(regexMatch[1], regexMatch[2] || "i");
+      } catch {
+        regex = undefined;
+      }
+    }
+    if (rest || regex) {
+      orBranches[orBranches.length - 1].push({ negated, field, text: rest.toLowerCase(), regex });
+    }
+  }
+  return { orBranches: orBranches.filter((b) => b.length > 0) };
+}
+
+/** Evaluate whether an item matches a parsed search query DSL. */
+export function matchesSearchQuery(
+  parsed: ParsedSearchQuery,
+  title: string,
+  url: string,
+  source: "open" | "snapshot" | "collection" | "history" = "open",
+  extraText = ""
+): boolean {
+  if (parsed.orBranches.length === 0) return true;
+  const tLower = title.toLowerCase();
+  const uLower = url.toLowerCase();
+  const eLower = extraText.toLowerCase();
+  const sourceLabel = source === "open" ? "open" : "saved";
+
+  const matchClause = (c: SearchClause): boolean => {
+    if (c.field === "source") {
+      const wantSaved = c.text === "saved" || c.text === "s";
+      const wantOpen = c.text === "open" || c.text === "o";
+      const ok = wantSaved ? source !== "open" : wantOpen ? source === "open" : source === c.text || sourceLabel === c.text;
+      return c.negated ? !ok : ok;
+    }
+    const haystacks =
+      c.field === "title"
+        ? [tLower]
+        : c.field === "url"
+          ? [uLower]
+          : [tLower, uLower, eLower];
+    const hit = c.regex
+      ? haystacks.some((h) => c.regex!.test(h))
+      : haystacks.some((h) => h.includes(c.text));
+    return c.negated ? !hit : hit;
+  };
+
+  return parsed.orBranches.some((branch) => branch.every(matchClause));
+}
+
+/** Compute a deterministic hash of a window's sorted tab URLs to re-identify window names/colors across restarts. */
+export function computeWindowHash(urls: string[]): string {
+  const sorted = urls.filter(Boolean).slice().sort().join("\n");
+  let h = 2166136261;
+  for (let i = 0; i < sorted.length; i++) {
+    h ^= sorted.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36);
+}
+
+/** Return human timeframe bucket for session/auto-save grouping (Session Buddy style). */
+export function getTimeframeLabel(ts: number, now = Date.now()): string {
+  const d = new Date(ts);
+  const n = new Date(now);
+  const startOfToday = new Date(n.getFullYear(), n.getMonth(), n.getDate()).getTime();
+  const startOfYesterday = startOfToday - DAY;
+  const startOfThisWeek = startOfToday - n.getDay() * DAY;
+  const startOfLastWeek = startOfThisWeek - 7 * DAY;
+  const startOfTwoWeeksAgo = startOfThisWeek - 14 * DAY;
+  const startOfLastMonth = new Date(n.getFullYear(), n.getMonth() - 1, 1).getTime();
+
+  if (ts >= startOfToday) return "Today";
+  if (ts >= startOfYesterday) return "Yesterday";
+  if (ts >= startOfThisWeek) return "This Week";
+  if (ts >= startOfLastWeek) return "Last Week";
+  if (ts >= startOfTwoWeeksAgo) return "Two Weeks Ago";
+  if (ts >= startOfLastMonth || d.getMonth() === n.getMonth() - 1) return "Last Month";
+  return "Older";
+}
+
+/** Check whether `now` falls inside the configured Suspender Active Hours schedule. */
+export function isWithinActiveHours(schedule: SuspenderActiveHours | undefined, now = Date.now()): boolean {
+  if (!schedule || !schedule.enabled) return true;
+  const d = new Date(now);
+  if (schedule.days.length > 0 && !schedule.days.includes(d.getDay())) return false;
+  const parseMin = (hhmm: string) => {
+    const [h, m] = hhmm.split(":").map(Number);
+    return (Number.isFinite(h) ? h : 0) * 60 + (Number.isFinite(m) ? m : 0);
+  };
+  const cur = d.getHours() * 60 + d.getMinutes();
+  const start = parseMin(schedule.start);
+  const end = parseMin(schedule.end);
+  if (start <= end) return cur >= start && cur <= end;
+  return cur >= start || cur <= end;
+}
+
+const GENERIC_MULTI_TENANT_HOSTS = new Set([
+  "docs.google.com",
+  "drive.google.com",
+  "sites.google.com",
+  "github.com",
+  "gitlab.com",
+  "bitbucket.org",
+  "notion.so",
+  "www.notion.so",
+  "figma.com",
+  "www.figma.com",
+  "vercel.app",
+  "netlify.app",
+  "herokuapp.com",
+  "medium.com",
+  "substack.com",
+  "reddit.com",
+  "www.reddit.com",
+]);
+
+/** Returns true if a domain hosts distinct multi-tenant workspaces/projects (e.g. github.com, docs.google.com). */
+export function isGenericMultiTenantDomain(host: string): boolean {
+  return GENERIC_MULTI_TENANT_HOSTS.has(host.toLowerCase());
 }
 
 /** Find an exact or close (>=70% URL overlap) named Saved Session matching `windows`. */

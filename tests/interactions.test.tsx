@@ -457,7 +457,7 @@ describe("DashboardApp interactions", () => {
     const dataStore: Record<string, string> = {};
     const dataTransfer = {
       effectAllowed: "copy",
-      types: ["application/x-tabvault-tab"],
+      types: ["application/x-kibo-tab"],
       setData: (type: string, val: string) => {
         dataStore[type] = val;
       },

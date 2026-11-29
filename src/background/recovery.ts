@@ -30,19 +30,22 @@ export async function updateBadge(): Promise<void> {
     await chrome.action.setBadgeBackgroundColor({ color: "#D97706" });
     await chrome.action.setBadgeText({ text: "!" });
     await chrome.action.setTitle({
-      title: `TabVault: ${rec.missing} tabs from your last session can be restored`,
+      title: `Kibo: ${rec.missing} tabs from your last session can be restored`,
     });
     return;
   }
   if (settings.showTabCountBadge) {
     const tabs = await chrome.tabs.query({ windowType: "normal" });
-    await chrome.action.setBadgeBackgroundColor({ color: "#0EA5E9" });
+    const limit = Math.max(10, settings.warnOnOpenTabCount || 25);
+    const ratio = tabs.length / limit;
+    const color = ratio >= 1 ? "#DC2626" : ratio >= 0.75 ? "#F59E0B" : "#0EA5E9";
+    await chrome.action.setBadgeBackgroundColor({ color });
     await chrome.action.setBadgeText({ text: String(tabs.length) });
-    await chrome.action.setTitle({ title: `TabVault (${tabs.length} open tabs)` });
+    await chrome.action.setTitle({ title: `Kibo (${tabs.length} open tabs)` });
     return;
   }
   await chrome.action.setBadgeText({ text: "" });
-  await chrome.action.setTitle({ title: "TabVault" });
+  await chrome.action.setTitle({ title: "Kibo" });
 }
 
 export async function clearRecovery(): Promise<void> {

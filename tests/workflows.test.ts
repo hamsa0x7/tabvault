@@ -490,7 +490,7 @@ describe("reconstructed end-to-end user workflows", () => {
     expect(dbCollections.get("col-1")?.items.every((i) => i.archived)).toBe(true);
   });
 
-  it("Workflow 9: Local backup writes JSON file and Bookmarks mirror creates Other Bookmarks > TabVault folders", async () => {
+  it("Workflow 9: Local backup writes JSON file and Bookmarks mirror creates Other Bookmarks > Kibo folders", async () => {
     dbSnapshots.set("s1", {
       id: "s1",
       t: 1000,
@@ -519,11 +519,11 @@ describe("reconstructed end-to-end user workflows", () => {
     const backupRes = await writeLocalBackup();
     expect(backupRes.files).toBe(1);
     expect(backupRes.sessions).toBe(1);
-    expect(downloadsLog[0].filename).toMatch(/^TabVault\/tabvault-backup-.*\.json$/);
+    expect(downloadsLog[0].filename).toMatch(/^Kibo\/kibo-backup-.*\.json$/);
 
     dbSettings.mirrorToBookmarks = true;
     await syncCollectionsToBookmarks();
-    const rootFolder = bookmarksMock.find((b) => b.parentId === "2" && b.title === "TabVault");
+    const rootFolder = bookmarksMock.find((b) => b.parentId === "2" && b.title === "Kibo");
     expect(rootFolder).toBeDefined();
     const subFolder = bookmarksMock.find((b) => b.parentId === rootFolder!.id && b.title === "Docs");
     expect(subFolder).toBeDefined();

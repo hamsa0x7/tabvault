@@ -262,13 +262,13 @@ export function useDashboardController() {
   useEffect(() => {
     let updateTimer: ReturnType<typeof setTimeout> | null = null;
     const listener = (msg: { type?: string; message?: string }) => {
-      if (msg?.type === "tabvault:updated") {
+      if (msg?.type === "kibo:updated") {
         if (updateTimer) clearTimeout(updateTimer);
         updateTimer = setTimeout(() => {
           updateTimer = null;
           void loadAll();
         }, 150);
-      } else if (msg?.type === "tabvault:toast" && msg.message) {
+      } else if (msg?.type === "kibo:toast" && msg.message) {
         notify(msg.message);
       }
     };
@@ -834,7 +834,7 @@ export function useDashboardController() {
       const text = await sendBg<string>("exportData", { format, collectionIds: [col.id] });
       const ext = format === "markdown" ? "md" : format === "onetab" ? "txt" : format;
       const slug = (col.title || "collection").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "collection";
-      triggerTextDownload(`tabvault-${slug}.${ext}`, text);
+      triggerTextDownload(`kibo-${slug}.${ext}`, text);
       notify(`Exported "${col.title}".`);
     } catch (err) {
       notifyError(err, "Collection export failed.");
@@ -1112,7 +1112,7 @@ export function useDashboardController() {
         return;
       }
       const ext = format === "markdown" ? "md" : format === "onetab" ? "txt" : format;
-      triggerTextDownload(`tabvault-export.${ext}`, text);
+      triggerTextDownload(`kibo-export.${ext}`, text);
       notify(`Downloaded ${format.toUpperCase()} export.`);
     } catch (err) {
       notifyError(err, "Export failed.");

@@ -9,6 +9,30 @@ import type {
   Settings,
 } from "../shared/types.ts";
 
+async function clampBoundsToDisplay(opt: chrome.windows.CreateData): Promise<void> {
+  if (!chrome.system?.display?.getInfo) return;
+  const granted = await chrome.permissions?.contains?.({ permissions: ["system.display"] }).catch(() => false);
+  if (!granted) return;
+  const displays = await chrome.system.display.getInfo().catch(() => []);
+  if (!displays.length) return;
+  const cx = (opt.left ?? 0) + (opt.width ?? 800) / 2;
+  const cy = (opt.top ?? 0) + (opt.height ?? 600) / 2;
+  const target =
+    displays.find((d) => {
+      const wa = d.workArea;
+      return cx >= wa.left && cx <= wa.left + wa.width && cy >= wa.top && cy <= wa.top + wa.height;
+    }) || displays.find((d) => d.isPrimary) || displays[0];
+  const wa = target.workArea;
+  const w = Math.min(opt.width ?? wa.width, wa.width);
+  const h = Math.min(opt.height ?? wa.height, wa.height);
+  const left = Math.max(wa.left, Math.min(opt.left ?? wa.left, wa.left + wa.width - w));
+  const top = Math.max(wa.top, Math.min(opt.top ?? wa.top, wa.top + wa.height - h));
+  opt.left = Math.round(left);
+  opt.top = Math.round(top);
+  opt.width = Math.round(w);
+  opt.height = Math.round(h);
+}
+
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export async function lazyDiscard(tabId: number, url: string): Promise<void> {
@@ -206,6 +230,7 @@ export async function restoreSnapshot(
         w.height > 200
       ) {
         Object.assign(createOpt, { left: w.left, top: w.top, width: w.width, height: w.height });
+        await clampBoundsToDisplay(createOpt);
       }
       let win: chrome.windows.Window | undefined;
       try {
