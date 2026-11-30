@@ -742,6 +742,7 @@ export function createRpcHandlers(deps: HandlerDeps): RpcHandlerMap {
       });
 
       await forEachSnapshotDesc((s) => {
+        if (s.deletedAt != null) return;
         s.windows.forEach((w, wi) => {
           for (const t of w.tabs) {
             const extra = `${s.name} ${(s.tags || []).join(" ")}`;

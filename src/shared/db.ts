@@ -67,16 +67,27 @@ function openKiboStore(name: string): Promise<IDBPDatabase<KiboDB>> {
 
 async function migrateLegacyDbIfEmpty(
   targetDb: IDBPDatabase<KiboDB>,
+  targetName: string,
   legacyName: string
 ): Promise<void> {
+  const markerKey = `kiboLegacyMigrated:${targetName}`;
   try {
+    const marker = await chrome?.storage?.local?.get(markerKey).catch(() => ({}));
+    if (marker && (marker as Record<string, unknown>)[markerKey]) return;
+
     const stores = ["snapshots", "collections", "syncMeta", "suspendedTabs"] as const;
     for (const store of stores) {
-      if ((await targetDb.count(store)) > 0) return;
+      if ((await targetDb.count(store)) > 0) {
+        await chrome?.storage?.local?.set({ [markerKey]: true }).catch(() => {});
+        return;
+      }
     }
     if (typeof indexedDB.databases === "function") {
       const dbs = await indexedDB.databases();
-      if (!dbs.some((d) => d.name === legacyName)) return;
+      if (!dbs.some((d) => d.name === legacyName)) {
+        await chrome?.storage?.local?.set({ [markerKey]: true }).catch(() => {});
+        return;
+      }
     }
     const legacyDb = await openDB<KiboDB>(legacyName, 5, {
       upgrade() {
@@ -85,17 +96,26 @@ async function migrateLegacyDbIfEmpty(
     }).catch(() => null);
     if (!legacyDb) return;
     try {
+      const collected: Array<{ store: (typeof stores)[number]; rows: unknown[] }> = [];
       for (const store of stores) {
         if (!legacyDb.objectStoreNames.contains(store)) continue;
         const rows = await legacyDb.getAll(store);
-        if (rows.length > 0) {
-          const tx = targetDb.transaction(store, "readwrite");
-          for (const row of rows) {
-            await tx.store.put(row as never);
-          }
-          await tx.done;
-        }
+        if (rows.length > 0) collected.push({ store, rows });
       }
+      if (collected.length > 0) {
+        const tx = targetDb.transaction(
+          collected.map((c) => c.store),
+          "readwrite"
+        );
+        for (const { store, rows } of collected) {
+          const objectStore = tx.objectStore(store);
+          for (const row of rows) {
+            await objectStore.put(row as never);
+          }
+        }
+        await tx.done;
+      }
+      await chrome?.storage?.local?.set({ [markerKey]: true }).catch(() => {});
     } finally {
       legacyDb.close();
     }
@@ -106,7 +126,7 @@ async function migrateLegacyDbIfEmpty(
 
 async function openKiboWithMigration(name: string, legacyName: string): Promise<IDBPDatabase<KiboDB>> {
   const db = await openKiboStore(name);
-  await migrateLegacyDbIfEmpty(db, legacyName);
+  await migrateLegacyDbIfEmpty(db, name, legacyName);
   return db;
 }
 

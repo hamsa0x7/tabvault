@@ -287,8 +287,10 @@ export async function getDriveBackupInfo(): Promise<{
   );
   if (!res.ok) throw new Error("Couldn't inspect Google Drive backup.");
   const json = (await res.json()) as { files?: Array<{ id: string; name?: string; size?: string; modifiedTime?: string }> };
-  const files = json.files || [];
-  const f = files.find((x) => x.name === DRIVE_BACKUP_FILE) || files[0];
+  const files = (json.files || []).sort(
+    (a, b) => Date.parse(b.modifiedTime || "") - Date.parse(a.modifiedTime || "")
+  );
+  const f = files[0];
   if (!f) return { exists: false };
   return {
     exists: true,
@@ -418,16 +420,18 @@ async function runDriveSyncNow(password?: string): Promise<{ uploaded: number; i
       { headers: { Authorization: `Bearer ${token}` } }
     );
     if (!listRes.ok) throw new Error("Couldn't access your Google Drive backup folder. Try signing in again.");
-    const listJson = (await listRes.json()) as { files: Array<{ id: string; name?: string }> };
-    const files = listJson.files || [];
+    const listJson = (await listRes.json()) as { files: Array<{ id: string; name?: string; modifiedTime?: string }> };
+    const files = (listJson.files || []).sort(
+      (a, b) => Date.parse(a.modifiedTime || "") - Date.parse(b.modifiedTime || "")
+    );
     const existingFileId = (files.find((x) => x.name === DRIVE_BACKUP_FILE) || files[0])?.id;
 
     let imported = 0;
-    if (existingFileId) {
-      const dlRes = await fetchWithTimeout(`https://www.googleapis.com/drive/v3/files/${existingFileId}?alt=media`, {
+    for (const file of files) {
+      const dlRes = await fetchWithTimeout(`https://www.googleapis.com/drive/v3/files/${file.id}?alt=media`, {
         headers: { Authorization: `Bearer ${token}` },
       });
-      if (dlRes.ok) {
+      if (!dlRes.ok) continue;
         let text = await dlRes.text();
         const maybeJson = JSON.parse(text) as EncryptedEnvelope | RemoteSyncPayload;
         if ("format" in maybeJson && (maybeJson.format === "kibo-encrypted" || maybeJson.format === "tabvault-encrypted" || maybeJson.format === "smarttabber-encrypted")) {
@@ -501,7 +505,6 @@ async function runDriveSyncNow(password?: string): Promise<{ uploaded: number; i
           await chrome.storage.local.set({ settingsUpdatedAt: localSettingsUpdatedAt }).catch(() => {});
           imported++;
         }
-      }
     }
 
     // 2. Upload merged state (keeping 90 days of deletion tombstones)
