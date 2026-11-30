@@ -526,7 +526,7 @@ export interface ParsedSearchQuery {
 /** Parse a search query supporting `t:`, `u:`, `s:saved`/`-s:open`, `-negation`, `"exact"`, `/regex/`, and `OR`. */
 export function parseSearchQuery(raw: string): ParsedSearchQuery {
   const tokens: string[] = [];
-  const tokenRe = /-?(?:[tus]:)?(?:"[^"]*"|\/(?:\\.|[^/])+\/[gimsuy]*|\S+)/gi;
+  const tokenRe = /-?(?:[tus]:)?(?:"[^"]*"|\/(?:\\.|[^/\\])+\/[gimsuy]*|\S+)/gi;
   let m: RegExpExecArray | null;
   while ((m = tokenRe.exec(raw)) !== null) {
     tokens.push(m[0]);
@@ -553,7 +553,7 @@ export function parseSearchQuery(raw: string): ParsedSearchQuery {
       rest = rest.slice(1, -1);
     }
     let regex: RegExp | undefined;
-    const regexMatch = /^\/((?:\\.|[^/])+)\/([gimsuy]*)$/.exec(rest);
+    const regexMatch = /^\/((?:\\.|[^/\\])+)\/([gimsuy]*)$/.exec(rest);
     if (regexMatch) {
       try {
         regex = new RegExp(regexMatch[1], regexMatch[2] || "i");

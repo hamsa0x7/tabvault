@@ -32,6 +32,7 @@ import {
   recordMediaStop,
   removeTabActivity,
   scheduleMarkTabActive,
+  suspendGroupIfEligible,
   suspendTab,
   unsuspendIfPlaceholder,
 } from "./suspender.ts";
@@ -400,9 +401,17 @@ chrome.tabs.onUpdated.addListener((tabId, ch, tab) => {
           return isRestorable(u) && normalizeUrlForDedupe(u, { stripTracking: s.dedupeStripTrackingParams, rules: s.dedupeUrlRules }) === norm;
         });
         if (existing?.id != null) {
-          if (existing.windowId != null) await chrome.windows.update(existing.windowId, { focused: true }).catch(() => {});
-          await chrome.tabs.update(existing.id, { active: true }).catch(() => {});
-          await chrome.tabs.remove(tabId).catch(() => {});
+          const latest = await chrome.tabs.get(tabId).catch(() => null);
+          const latestUrl = latest?.pendingUrl || latest?.url || "";
+          if (
+            latest &&
+            isRestorable(latestUrl) &&
+            normalizeUrlForDedupe(latestUrl, { stripTracking: s.dedupeStripTrackingParams, rules: s.dedupeUrlRules }) === norm
+          ) {
+            if (existing.windowId != null) await chrome.windows.update(existing.windowId, { focused: true }).catch(() => {});
+            await chrome.tabs.update(existing.id, { active: true }).catch(() => {});
+            await chrome.tabs.remove(tabId).catch(() => {});
+          }
           return;
         }
       }
@@ -580,11 +589,7 @@ if (chrome.tabGroups) {
       }
       if (group.collapsed && s.groupCollapseAutoDiscard) {
         const tabs = await chrome.tabs.query({ windowId: group.windowId, groupId: group.id }).catch(() => []);
-        for (const t of tabs) {
-          if (!t.discarded && !t.active && !t.pinned && !t.audible) {
-            await suspendTab(t, s).catch(() => {});
-          }
-        }
+        await suspendGroupIfEligible(tabs, s).catch(() => {});
       }
     });
   });

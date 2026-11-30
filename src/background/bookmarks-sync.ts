@@ -1,5 +1,7 @@
 import { getAllCollections, getSettings } from "../shared/db.ts";
 
+const MIRROR_FOLDER_KEY = "kiboBookmarkMirrorFolderId";
+
 export async function syncCollectionsToBookmarks(): Promise<void> {
   const settings = await getSettings();
   if (!settings.mirrorToBookmarks) return;
@@ -10,17 +12,23 @@ export async function syncCollectionsToBookmarks(): Promise<void> {
   const otherFolder = tree[0]?.children?.find((c) => c.id === "2") || tree[0]?.children?.[1] || tree[0];
   if (!otherFolder) return;
 
-  const existing = (otherFolder.children || []).find((c) => c.title === "Kibo");
+  const stored = (await chrome.storage.local.get(MIRROR_FOLDER_KEY)) as { kiboBookmarkMirrorFolderId?: string };
+  const trackedId = stored.kiboBookmarkMirrorFolderId;
+  const trackedNode = trackedId
+    ? (await chrome.bookmarks.get(trackedId).catch(() => []))[0]
+    : undefined;
+
   let rootId: string;
-  if (existing) {
-    const children = await chrome.bookmarks.getChildren(existing.id);
+  if (trackedNode?.id) {
+    const children = await chrome.bookmarks.getChildren(trackedNode.id);
     for (const child of children) {
       await chrome.bookmarks.removeTree(child.id).catch(() => {});
     }
-    rootId = existing.id;
+    rootId = trackedNode.id;
   } else {
     const created = await chrome.bookmarks.create({ parentId: otherFolder.id, title: "Kibo" });
     rootId = created.id;
+    await chrome.storage.local.set({ [MIRROR_FOLDER_KEY]: rootId });
   }
 
   for (const col of cols.filter((c) => !c.archived && c.items.length > 0)) {

@@ -38,6 +38,8 @@ export {
 // ============================================================================
 const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/userinfo.email";
 const DRIVE_BACKUP_FILE = "kibo-cloud-sync.json";
+const LEGACY_DRIVE_BACKUP_FILE = "tabvault-cloud-sync.json";
+const DRIVE_FILES_QUERY = `(name='${DRIVE_BACKUP_FILE}' or name='${LEGACY_DRIVE_BACKUP_FILE}') and trashed=false`;
 
 async function fetchWithTimeout(input: string, init: RequestInit = {}, timeoutMs = 15_000): Promise<Response> {
   const controller = new AbortController();
@@ -280,12 +282,13 @@ export async function getDriveBackupInfo(): Promise<{
 }> {
   const token = await getValidAccessToken();
   const res = await fetchWithTimeout(
-    `https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=${encodeURIComponent(`name='${DRIVE_BACKUP_FILE}' and trashed=false`)}&fields=files(id,name,size,modifiedTime)`,
+    `https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=${encodeURIComponent(DRIVE_FILES_QUERY)}&fields=files(id,name,size,modifiedTime)`,
     { headers: { Authorization: `Bearer ${token}` } }
   );
   if (!res.ok) throw new Error("Couldn't inspect Google Drive backup.");
   const json = (await res.json()) as { files?: Array<{ id: string; name?: string; size?: string; modifiedTime?: string }> };
-  const f = json.files?.[0];
+  const files = json.files || [];
+  const f = files.find((x) => x.name === DRIVE_BACKUP_FILE) || files[0];
   if (!f) return { exists: false };
   return {
     exists: true,
@@ -409,14 +412,15 @@ async function runDriveSyncNow(password?: string): Promise<{ uploaded: number; i
     const localTombstones = await getSyncTombstones();
     const mergedTombstones: Record<string, number> = { ...localTombstones };
 
-    // 1. Find existing sync file in appDataFolder
+    // 1. Find existing sync file in appDataFolder (preferring kibo-cloud-sync.json, falling back to legacy)
     const listRes = await fetchWithTimeout(
-      `https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=${encodeURIComponent(`name='${DRIVE_BACKUP_FILE}' and trashed=false`)}&fields=files(id,name,modifiedTime)`,
+      `https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=${encodeURIComponent(DRIVE_FILES_QUERY)}&fields=files(id,name,modifiedTime)`,
       { headers: { Authorization: `Bearer ${token}` } }
     );
     if (!listRes.ok) throw new Error("Couldn't access your Google Drive backup folder. Try signing in again.");
-    const listJson = (await listRes.json()) as { files: Array<{ id: string }> };
-    const existingFileId = listJson.files?.[0]?.id;
+    const listJson = (await listRes.json()) as { files: Array<{ id: string; name?: string }> };
+    const files = listJson.files || [];
+    const existingFileId = (files.find((x) => x.name === DRIVE_BACKUP_FILE) || files[0])?.id;
 
     let imported = 0;
     if (existingFileId) {

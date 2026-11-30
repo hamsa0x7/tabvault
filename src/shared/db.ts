@@ -65,16 +65,61 @@ function openKiboStore(name: string): Promise<IDBPDatabase<KiboDB>> {
   });
 }
 
+async function migrateLegacyDbIfEmpty(
+  targetDb: IDBPDatabase<KiboDB>,
+  legacyName: string
+): Promise<void> {
+  try {
+    const stores = ["snapshots", "collections", "syncMeta", "suspendedTabs"] as const;
+    for (const store of stores) {
+      if ((await targetDb.count(store)) > 0) return;
+    }
+    if (typeof indexedDB.databases === "function") {
+      const dbs = await indexedDB.databases();
+      if (!dbs.some((d) => d.name === legacyName)) return;
+    }
+    const legacyDb = await openDB<KiboDB>(legacyName, 5, {
+      upgrade() {
+        // Do not alter legacy schema if it didn't exist
+      },
+    }).catch(() => null);
+    if (!legacyDb) return;
+    try {
+      for (const store of stores) {
+        if (!legacyDb.objectStoreNames.contains(store)) continue;
+        const rows = await legacyDb.getAll(store);
+        if (rows.length > 0) {
+          const tx = targetDb.transaction(store, "readwrite");
+          for (const row of rows) {
+            await tx.store.put(row as never);
+          }
+          await tx.done;
+        }
+      }
+    } finally {
+      legacyDb.close();
+    }
+  } catch {
+    // best-effort legacy migration
+  }
+}
+
+async function openKiboWithMigration(name: string, legacyName: string): Promise<IDBPDatabase<KiboDB>> {
+  const db = await openKiboStore(name);
+  await migrateLegacyDbIfEmpty(db, legacyName);
+  return db;
+}
+
 export function getDB(): Promise<IDBPDatabase<KiboDB>> {
   if (!dbPromise) {
-    dbPromise = openKiboStore("kibo");
+    dbPromise = openKiboWithMigration("kibo", "tabvault");
   }
   return dbPromise;
 }
 
 function getShadowDB(): Promise<IDBPDatabase<KiboDB>> {
   if (!shadowDbPromise) {
-    shadowDbPromise = openKiboStore("kibo_shadow");
+    shadowDbPromise = openKiboWithMigration("kibo_shadow", "tabvault_shadow");
   }
   return shadowDbPromise;
 }

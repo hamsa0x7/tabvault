@@ -17,6 +17,7 @@ import {
   uid,
 } from "../shared/core.ts";
 import {
+  clearSyncTombstones,
   deleteCollection,
   deleteSnapshots,
   forEachSnapshotDesc,
@@ -345,10 +346,15 @@ export function createRpcHandlers(deps: HandlerDeps): RpcHandlerMap {
         await chrome.tabs.ungroup(existingGroupedIds as [number, ...number[]]);
         return { grouped: 0, groupCount: 0, ungrouped: existingGroupedIds.length };
       }
+      const existingGroups =
+        typeof chrome?.tabGroups?.query === "function"
+          ? await chrome.tabGroups.query({ windowId: targetWinId }).catch(() => [])
+          : [];
       await chrome.storage?.session
         ?.set({
           lastAutoGroupSnapshot: {
             windowId: targetWinId,
+            groups: existingGroups.map((g) => ({ id: g.id, title: g.title, color: g.color, collapsed: g.collapsed })),
             tabs: tabs
               .filter((t) => t.id != null && !t.pinned)
               .map((t) => ({ id: t.id!, index: t.index, groupId: t.groupId ?? -1 })),
@@ -1147,6 +1153,7 @@ export function createRpcHandlers(deps: HandlerDeps): RpcHandlerMap {
           await restoreCollectionFromDb(id);
         }
       }
+      await clearSyncTombstones(ids);
       return true;
     },
 
@@ -1291,10 +1298,15 @@ export function createRpcHandlers(deps: HandlerDeps): RpcHandlerMap {
       const targetWinId = windowId ?? (await chrome.windows.getLastFocused().catch(() => null))?.id;
       if (targetWinId == null) return { grouped: 0, groupCount: 0 };
       const tabs = await chrome.tabs.query({ windowId: targetWinId });
+      const existingGroups =
+        typeof chrome?.tabGroups?.query === "function"
+          ? await chrome.tabGroups.query({ windowId: targetWinId }).catch(() => [])
+          : [];
       await chrome.storage?.session
         ?.set({
           lastAutoGroupSnapshot: {
             windowId: targetWinId,
+            groups: existingGroups.map((g) => ({ id: g.id, title: g.title, color: g.color, collapsed: g.collapsed })),
             tabs: tabs
               .filter((t) => t.id != null && !t.pinned)
               .map((t) => ({ id: t.id!, index: t.index, groupId: t.groupId ?? -1 })),
@@ -1353,16 +1365,46 @@ export function createRpcHandlers(deps: HandlerDeps): RpcHandlerMap {
 
     async undoLastAutoGroup({ windowId } = {}) {
       const res = (await chrome.storage?.session?.get("lastAutoGroupSnapshot").catch(() => ({}))) as
-        | { lastAutoGroupSnapshot?: { windowId: number; tabs: Array<{ id: number; index: number; groupId: number }> } }
+        | {
+            lastAutoGroupSnapshot?: {
+              windowId: number;
+              groups?: Array<{ id: number; title?: string; color?: TabGroupColor; collapsed?: boolean }>;
+              tabs: Array<{ id: number; index: number; groupId: number }>;
+            };
+          }
         | undefined;
       const snap = res?.lastAutoGroupSnapshot;
       if (!snap || (windowId != null && snap.windowId !== windowId)) return { restored: false };
+
+      const ungroupedIds = snap.tabs.filter((t) => t.groupId < 0).map((t) => t.id);
+      if (ungroupedIds.length > 0) {
+        await chrome.tabs.ungroup(ungroupedIds as [number, ...number[]]).catch(() => {});
+      }
+
+      const byOldGroup = new Map<number, number[]>();
       for (const item of snap.tabs) {
         if (item.groupId >= 0) {
-          await chrome.tabs.group({ tabIds: [item.id], groupId: item.groupId }).catch(() => {});
-        } else {
-          await chrome.tabs.ungroup(item.id).catch(() => {});
+          const list = byOldGroup.get(item.groupId) || [];
+          list.push(item.id);
+          byOldGroup.set(item.groupId, list);
         }
+      }
+      const groupMeta = new Map((snap.groups || []).map((g) => [g.id, g]));
+      for (const [oldGid, tabIds] of byOldGroup.entries()) {
+        try {
+          await chrome.tabs.group({ tabIds: tabIds as [number, ...number[]], groupId: oldGid });
+        } catch {
+          const newGid = await chrome.tabs.group({ tabIds: tabIds as [number, ...number[]] }).catch(() => null);
+          const meta = groupMeta.get(oldGid);
+          if (typeof newGid === "number" && meta && typeof chrome?.tabGroups?.update === "function") {
+            await chrome.tabGroups
+              .update(newGid, { title: meta.title, color: meta.color, collapsed: meta.collapsed })
+              .catch(() => {});
+          }
+        }
+      }
+
+      for (const item of snap.tabs) {
         await chrome.tabs.move(item.id, { index: item.index }).catch(() => {});
       }
       await chrome.storage?.session?.remove("lastAutoGroupSnapshot").catch(() => {});

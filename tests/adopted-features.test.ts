@@ -141,8 +141,33 @@ describe("Raindrop CSV, import preview, rich HTML copy, and settings JSON", () =
     ]);
     expect(html).toBe('<ul><li><a href="https://example.com">Example &amp; More</a></li></ul>');
 
-    const json = exportSettingsJson({ ...DEFAULT_SETTINGS, suspenderDebounceSec: 3 });
+    const json = exportSettingsJson({ ...DEFAULT_SETTINGS, suspenderDebounceSec: 3, driveClientSecret: "super-secret" });
+    expect(json).not.toContain("super-secret");
     const patch = parseSettingsJson(json, DEFAULT_SETTINGS);
     expect(patch.suspenderDebounceSec).toBe(3);
+  });
+
+  it("unwraps parked collection item URLs before restorable filtering", () => {
+    const kiboJson = JSON.stringify({
+      format: "kibo",
+      version: 1,
+      sessions: [],
+      collections: [
+        {
+          id: "c1",
+          title: "Col",
+          items: [
+            {
+              id: "i1",
+              url: "chrome-extension://abcdef/suspended.html?url=https%3A%2F%2Fexample.com%2F",
+              title: "Parked",
+            },
+          ],
+        },
+      ],
+    });
+    const parsed = detectAndParseImport(kiboJson);
+    expect(parsed.collections).toHaveLength(1);
+    expect(parsed.collections![0].items[0].url).toBe("https://example.com/");
   });
 });

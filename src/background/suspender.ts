@@ -318,3 +318,23 @@ export async function discardTabsByScope(
   if (count > 0) void incrementLocalStats({ tabsSuspendedCount: count });
   return count;
 }
+
+export async function suspendGroupIfEligible(tabs: chrome.tabs.Tab[], settings: Settings): Promise<number> {
+  const sessionWhitelist = await getSessionWhitelist();
+  const mediaStopRes = (await chrome.storage?.session?.get(MEDIA_STOP_KEY).catch(() => ({}))) as
+    | { tabMediaStopAt?: Record<string, number> }
+    | undefined;
+  const mediaStopMap = mediaStopRes?.tabMediaStopAt || {};
+  const now = Date.now();
+  let count = 0;
+  for (const t of tabs) {
+    if (t.id == null || t.discarded) continue;
+    if (getTabGuardReason(t as chrome.tabs.Tab & { splitViewId?: number }, settings, sessionWhitelist)) continue;
+    const lastMedia = mediaStopMap[String(t.id)];
+    if (settings.guardAudibleTabs && lastMedia && now - lastMedia < 60_000) continue;
+    if (settings.guardUnsavedForms && (await hasUnsavedFormInput(t.id))) continue;
+    if (await suspendTab(t, settings)) count++;
+  }
+  if (count > 0) void incrementLocalStats({ tabsSuspendedCount: count });
+  return count;
+}

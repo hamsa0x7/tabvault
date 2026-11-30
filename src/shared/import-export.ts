@@ -686,10 +686,10 @@ export function detectAndParseImport(rawText: string): ImportParseResult {
           const updated = toMs(c.updatedAt ?? c.createdAt);
           const kind = c.kind === "folder" ? "folder" : "group";
           const items: CollectionItem[] = asRecords(c.items)
-            .filter((it) => it.itemType === "note" || (typeof it.url === "string" && isRestorable(it.url.trim())))
-            .map((it): CollectionItem => {
+            .map((it): CollectionItem | null => {
               const itemType = it.itemType === "note" ? "note" : undefined;
               const rawUrl = typeof it.url === "string" ? unwrapForeignSuspenderUrl(it.url.trim()) : "";
+              if (itemType !== "note" && !isRestorable(rawUrl)) return null;
               return {
                 id: typeof it.id === "string" && it.id ? it.id : uid(),
                 ...(itemType ? { itemType } : {}),
@@ -708,7 +708,8 @@ export function detectAndParseImport(rawText: string): ImportParseResult {
                 ...(it.archived ? { archived: true } : {}),
                 addedAt: toMs(it.addedAt ?? created),
               };
-            });
+            })
+            .filter((x): x is CollectionItem => x !== null);
           return {
             id: typeof c.id === "string" && c.id ? c.id : uid(),
             parentFolderId: typeof c.parentFolderId === "string" ? c.parentFolderId : null,
@@ -829,10 +830,11 @@ export function exportAsRichHtmlClipboard(snaps: SessionSnapshot[]): string {
   return `<ul>${items}</ul>`;
 }
 
-/** Export Kibo extension settings as standalone JSON. */
+/** Export Kibo extension settings as standalone JSON (excluding sensitive OAuth secrets). */
 export function exportSettingsJson(settings: Settings): string {
+  const { driveClientSecret: _secret, ...safeSettings } = settings;
   return JSON.stringify(
-    { format: "kibo-settings", version: 1, exportedAt: new Date().toISOString(), settings },
+    { format: "kibo-settings", version: 1, exportedAt: new Date().toISOString(), settings: safeSettings },
     null,
     2
   );
