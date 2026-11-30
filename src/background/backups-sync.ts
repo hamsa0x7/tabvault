@@ -431,7 +431,9 @@ async function runDriveSyncNow(password?: string): Promise<{ uploaded: number; i
       const dlRes = await fetchWithTimeout(`https://www.googleapis.com/drive/v3/files/${file.id}?alt=media`, {
         headers: { Authorization: `Bearer ${token}` },
       });
-      if (!dlRes.ok) continue;
+      if (!dlRes.ok) {
+        throw new Error("Couldn't download Google Drive backup. Try syncing again.");
+      }
         let text = await dlRes.text();
         const maybeJson = JSON.parse(text) as EncryptedEnvelope | RemoteSyncPayload;
         if ("format" in maybeJson && (maybeJson.format === "kibo-encrypted" || maybeJson.format === "tabvault-encrypted" || maybeJson.format === "smarttabber-encrypted")) {
@@ -459,7 +461,9 @@ async function runDriveSyncNow(password?: string): Promise<{ uploaded: number; i
         }
         if (snapsToDelete.length) {
           await deleteSnapshots(snapsToDelete);
-          await recordSyncTombstones(snapsToDelete);
+          for (const snapId of snapsToDelete) {
+            await recordSyncTombstones([snapId], mergedTombstones[snapId]);
+          }
         }
         for (const lc of localCols) {
           const delTs = mergedTombstones[lc.id];
