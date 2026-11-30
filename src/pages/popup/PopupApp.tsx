@@ -40,6 +40,9 @@ export function PopupApp() {
     confirmSwitchSpace,
     toast,
     showToast,
+    canUndoAutoGroup,
+    setCanUndoAutoGroup,
+    undoAutoGroup,
     tipDismissed,
     dismissTip,
     searchInputRef,
@@ -143,9 +146,9 @@ export function PopupApp() {
       {/* Header */}
       <header className="px-3 py-2 bg-[var(--st-surface)] border-b border-[var(--st-border)] flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
-          <img src="icons/logo.svg" alt="TabVault" className="w-5 h-5 rounded" />
+          <img src="icons/logo.svg" alt="Kibo" className="w-5 h-5 rounded" />
           <div className="min-w-0">
-            <div className="font-bold text-[13.5px] leading-tight">TabVault</div>
+            <div className="font-bold text-[13.5px] leading-tight">Kibo</div>
             <div
               className="text-[11px] text-[var(--st-muted)] truncate tabular-nums"
               aria-label={`${plural(state?.counts.openWindows ?? 0, "window")}, ${plural(state?.counts.openTabs ?? 0, "tab")} open`}
@@ -285,6 +288,7 @@ export function PopupApp() {
                     windowId: targetWin?.id,
                   })
                     .then((r) => {
+                      if (r.grouped) setCanUndoAutoGroup(true);
                       showToast(
                         r.ungrouped
                           ? `Ungrouped ${plural(r.ungrouped, "tab")}`
@@ -300,6 +304,24 @@ export function PopupApp() {
                 <Layers className="w-3.5 h-3.5" />
                 {hasGroups ? "Ungroup Tabs" : "Group by Domain"}
               </Button>
+              {hasGroups && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-8 px-2 text-[11px] shrink-0"
+                  title="Collapse or expand all tab groups in this window"
+                  onClick={() =>
+                    void sendBg("toggleCollapseAllGroups", { windowId: targetWin?.id })
+                      .then((r) => {
+                        showToast(r.collapsed ? `Collapsed ${r.count} groups` : `Expanded ${r.count} groups`);
+                        return refresh();
+                      })
+                      .catch((e) => showToast(String((e as Error)?.message || e)))
+                  }
+                >
+                  Toggle
+                </Button>
+              )}
             </div>
           );
         })()}
@@ -758,9 +780,18 @@ export function PopupApp() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-11 left-1/2 -translate-x-1/2 z-[100] px-3 py-1.5 rounded-full bg-[var(--st-ink)] text-[var(--st-surface)] text-[11.5px] font-medium shadow-lg"
+          className="fixed bottom-11 left-1/2 -translate-x-1/2 z-[100] px-3 py-1.5 rounded-full bg-[var(--st-ink)] text-[var(--st-surface)] text-[11.5px] font-medium shadow-lg flex items-center gap-2"
         >
-          {toast}
+          <span>{toast}</span>
+          {canUndoAutoGroup && (
+            <button
+              type="button"
+              onClick={() => void undoAutoGroup()}
+              className="underline font-semibold text-[11px] cursor-pointer"
+            >
+              Undo
+            </button>
+          )}
         </div>
       )}
       <GlobalTooltip />

@@ -1,4 +1,4 @@
-# TabVault
+# Kibo
 
 Auto-save every window, tab, and tab group. Recover lost sessions in one click and organize tabs locally or with optional Google Drive sync.
 

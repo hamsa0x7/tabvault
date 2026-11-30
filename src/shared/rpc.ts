@@ -8,6 +8,8 @@ import type {
   SessionSnapshot,
   Settings,
   SnapshotMeta,
+  SnoozedTabRecord,
+  TabGroupColor,
 } from "./types.ts";
 
 export interface RpcMap {
@@ -118,6 +120,56 @@ export interface RpcMap {
     };
   };
   restoreRecentlyClosed: { req: { sessionId: string }; res: { ok: boolean } };
+  listTrash: { req: undefined; res: { snapshots: SnapshotMeta[]; collections: CollectionRecord[] } };
+  restoreFromTrash: { req: { kind: "snapshot" | "collection"; ids: string[] }; res: boolean };
+  emptyTrash: { req: undefined; res: { snapshots: number; collections: number } };
+  snoozeTab: {
+    req: { tabId: number; wakeAt: number; label?: string; groupTitle?: string; groupColor?: TabGroupColor };
+    res: SnoozedTabRecord;
+  };
+  listSnoozedTabs: { req: undefined; res: SnoozedTabRecord[] };
+  wakeSnoozedTab: { req: { id: string }; res: boolean };
+  cancelSnoozedTab: { req: { id: string }; res: boolean };
+  groupByCategory: {
+    req?: { windowId?: number; useAi?: boolean };
+    res: { grouped: number; groupCount: number; usedAi: boolean };
+  };
+  recordCategoryCorrection: {
+    req: { url: string; originalCategory: string; correctedCategory: string };
+    res: boolean;
+  };
+  getOnDeviceAiStatus: {
+    req: undefined;
+    res: { status: "available" | "downloadable" | "downloading" | "unavailable" };
+  };
+  getTabOverload: {
+    req?: { windowId?: number };
+    res: { looseCount: number; band: "green" | "orange" | "red"; percent: number };
+  };
+  findDuplicateOpenTabs: { req?: undefined; res: import("./core").DuplicateTabGroup[] };
+  closeTabIds: { req: { tabIds: number[] }; res: { closed: number } };
+  groupByLastAccess: { req?: { windowId?: number }; res: { grouped: number; groupCount: number } };
+  toggleCollapseAllGroups: { req?: { windowId?: number }; res: { collapsed: boolean; count: number } };
+  undoLastAutoGroup: { req?: { windowId?: number }; res: { restored: boolean } };
+  renameOpenTab: { req: { tabId: number; title: string }; res: { ok: boolean } };
+  keepOnlyTabs: {
+    req: { keepTabIds: number[]; windowId?: number };
+    res: { closedCount: number; collectionId?: string };
+  };
+  mergeOpenTabsToCollection: {
+    req: { collectionId: string; closeTabs?: boolean; windowId?: number };
+    res: { added: number; closed: number };
+  };
+  pauseSuspender: { req: { minutes: number }; res: { pausedUntil: number } };
+  getSessionWhitelist: { req?: undefined; res: string[] };
+  toggleSessionWhitelist: { req: { domain: string }; res: string[] };
+  discardTabsScope: {
+    req: { scope: "lefts" | "rights" | "otherWindows" | "group"; windowId?: number };
+    res: { count: number };
+  };
+  getWindowMeta: { req?: undefined; res: Record<string, { name?: string; color?: string }> };
+  setWindowMeta: { req: { windowId: number; name?: string; color?: string }; res: boolean };
+  getLocalStats: { req?: undefined; res: import("./types").LocalStats };
 }
 
 export type RpcHandlerMap = {
@@ -142,7 +194,7 @@ export async function sendBg<T = unknown>(cmd: keyof RpcMap, payload: Record<str
     | { ok: true; r: T }
     | { ok: false; error: string }
     | undefined;
-  if (!res) throw new Error("TabVault's background service didn't respond. Try again or reload the extension.");
+  if (!res) throw new Error("Kibo's background service didn't respond. Try again or reload the extension.");
   if (!res.ok) throw new Error(res.error || "Something went wrong. Please try again.");
   return res.r;
 }

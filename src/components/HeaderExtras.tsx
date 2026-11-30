@@ -8,7 +8,7 @@ import { sendBg } from "../shared/rpc.ts";
 import type { AppStateSummary } from "../shared/types.ts";
 import { Button, Input, Textarea, cn } from "./ui.tsx";
 
-const ACCOUNT_SEEN_KEY = "tabvault:accountMenuSeen";
+const ACCOUNT_SEEN_KEY = "kibo:accountMenuSeen";
 
 function readAccountSeen(): boolean {
   try {
@@ -423,13 +423,13 @@ export function WelcomeInstallBanner({
     <div className="rounded-xl border border-[var(--st-border)] bg-[var(--st-surface)] p-4 sm:p-5 shadow-sm space-y-3.5">
       <div className="flex items-start justify-between gap-3">
         <div className="flex items-start gap-3 min-w-0">
-          <img src="icons/logo.svg" alt="TabVault" className="w-8 h-8 rounded-lg shrink-0 mt-0.5" />
+          <img src="icons/logo.svg" alt="Kibo" className="w-8 h-8 rounded-lg shrink-0 mt-0.5" />
           <div className="min-w-0 space-y-1">
             <h2 className="text-[15px] font-bold tracking-tight text-[var(--st-ink)]">
-              Welcome to TabVault
+              Welcome to Kibo
             </h2>
             <p className="text-[12.5px] text-[var(--st-muted)] leading-relaxed">
-              TabVault automatically protects your open windows, tabs, and Chrome Tab Groups—and lets you save, organize, and restore them anytime.
+              Kibo automatically protects your open windows, tabs, and Chrome Tab Groups—and lets you save, organize, and restore them anytime.
             </p>
           </div>
         </div>
@@ -527,7 +527,7 @@ export function BackupPermissionBanner({
       <div className="flex items-start gap-2 min-w-0">
         <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
         <span className="leading-snug">
-          Auto-saves stay inside the extension and are deleted if TabVault is uninstalled. Allow{" "}
+          Auto-saves stay inside the extension and are deleted if Kibo is uninstalled. Allow{" "}
           <strong>Downloads</strong> access to save backup files to your computer.
         </span>
       </div>
@@ -706,7 +706,7 @@ export function QuickIntervalButton({
           {!downloadsGranted && (
             <div className="p-2 rounded-md bg-[var(--st-warn-bg)] border border-[var(--st-warn-bd)] text-[11px] text-[var(--st-warn-ink)] space-y-1.5">
               <p className="leading-snug">
-                Auto-saves live inside the extension and are deleted if TabVault is uninstalled. Allow Downloads access to save backup files.
+                Auto-saves live inside the extension and are deleted if Kibo is uninstalled. Allow Downloads access to save backup files.
               </p>
               <Button
                 variant="primary"
@@ -798,7 +798,7 @@ export function FeedbackDialog({
   const buildText = () => {
     const label = kind === "issue" ? "Issue Report" : "Recommendation / Feedback";
     const version = chrome.runtime?.getManifest?.().version || "1.0.0";
-    return `**Type:** ${label}\n**TabVault Version:** v${version}\n\n**Summary:**\n${summary.trim()}\n\n**Details:**\n${details.trim() || "_No additional details provided._"}`;
+    return `**Type:** ${label}\n**Kibo Version:** v${version}\n\n**Summary:**\n${summary.trim()}\n\n**Details:**\n${details.trim() || "_No additional details provided._"}`;
   };
 
   const handleSubmitFeedback = async () => {

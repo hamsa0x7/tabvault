@@ -3,7 +3,7 @@
 const PBKDF2_ITERATIONS = 150_000;
 
 export interface EncryptedEnvelope {
-  format: "tabvault-encrypted" | "smarttabber-encrypted";
+  format: "kibo-encrypted" | "tabvault-encrypted" | "smarttabber-encrypted";
   version: 1;
   saltB64: string;
   ivB64: string;
@@ -49,7 +49,7 @@ export async function encryptPayload(plaintext: string, password: string): Promi
   const data = new TextEncoder().encode(plaintext);
   const cipher = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, data);
   return {
-    format: "tabvault-encrypted",
+    format: "kibo-encrypted",
     version: 1,
     saltB64: toB64(salt),
     ivB64: toB64(iv),
@@ -58,8 +58,8 @@ export async function encryptPayload(plaintext: string, password: string): Promi
 }
 
 export async function decryptPayload(envelope: EncryptedEnvelope, password: string): Promise<string> {
-  if (envelope.format !== "tabvault-encrypted" && envelope.format !== "smarttabber-encrypted") {
-    throw new Error("This file isn't a supported TabVault encrypted backup.");
+  if (envelope.format !== "kibo-encrypted" && envelope.format !== "tabvault-encrypted" && envelope.format !== "smarttabber-encrypted") {
+    throw new Error("This file isn't a supported Kibo encrypted backup.");
   }
   const salt = fromB64(envelope.saltB64);
   const iv = fromB64(envelope.ivB64);

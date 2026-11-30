@@ -65,14 +65,14 @@ export function evaluatePasswordStrength(password: string): PasswordStrengthResu
 }
 
 /**
- * Checks whether raw import text is a SmartTabber encrypted envelope.
+ * Checks whether raw import text is a Kibo encrypted envelope.
  */
 export function isEncryptedBackupText(rawText: string): boolean {
   const trimmed = rawText.trim();
   if (!trimmed.startsWith("{")) return false;
   try {
     const parsed = JSON.parse(trimmed) as { format?: unknown };
-    return parsed?.format === "tabvault-encrypted" || parsed?.format === "smarttabber-encrypted";
+    return parsed?.format === "kibo-encrypted" || parsed?.format === "tabvault-encrypted" || parsed?.format === "smarttabber-encrypted";
   } catch {
     return false;
   }

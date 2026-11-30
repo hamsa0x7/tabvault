@@ -112,7 +112,7 @@ export function BackupsPanel({
         <div className="text-[12px] text-[var(--st-muted)] space-y-0.5">
           <div>
             Schedule: <strong className="text-[var(--st-ink)]">{settings.localBackupSchedule}</strong> · Folder:{" "}
-            <strong className="text-[var(--st-ink)]">{settings.localBackupFolder || "TabVault"}</strong>
+            <strong className="text-[var(--st-ink)]">{settings.localBackupFolder || "Kibo"}</strong>
           </div>
           <div>
             Last backup: {state?.lastBackupAt ? formatTimestamp(state.lastBackupAt, tsMode) : "Never"}
@@ -356,7 +356,7 @@ export function BackupsPanel({
                     try {
                       const raw = await sendBg<string>("downloadDriveBackup");
                       const stamp = new Date().toISOString().slice(0, 10);
-                      triggerTextDownload(`tabvault-cloud-copy-${stamp}.json`, raw);
+                      triggerTextDownload(`kibo-cloud-copy-${stamp}.json`, raw);
                       onNotify("Downloaded cloud backup copy.");
                     } catch (err) {
                       onNotify((err as Error).message);

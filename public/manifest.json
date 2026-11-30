@@ -15,7 +15,7 @@
     "128": "icons/icon128.png"
   },
   "action": {
-    "default_title": "TabVault",
+    "default_title": "Kibo",
     "default_icon": {
       "16": "icons/icon16.png",
       "32": "icons/icon32.png",
@@ -53,9 +53,14 @@
     "identity",
     "scripting",
     "readingList",
-    "sessions"
+    "sessions",
+    "idle",
+    "history",
+    "system.display",
+    "system.memory"
   ],
   "optional_host_permissions": [
+    "file:///*",
     "https://www.googleapis.com/*",
     "https://accounts.google.com/*",
     "https://oauth2.googleapis.com/*",
@@ -75,7 +80,7 @@
       }
     },
     "open-dashboard": {
-      "description": "Open TabVault Dashboard",
+      "description": "Open Kibo Dashboard",
       "suggested_key": {
         "default": "Alt+Shift+D"
       }
@@ -94,6 +99,21 @@
     },
     "nuke-all-windows": {
       "description": "Save and close all windows"
+    },
+    "switch-previous-tab": {
+      "description": "Switch to previously active tab"
+    },
+    "toggle-collapse-groups": {
+      "description": "Toggle collapse/expand all tab groups"
+    },
+    "group-by-domain": {
+      "description": "Group current window tabs by domain"
+    },
+    "dedupe-open-tabs": {
+      "description": "Close duplicate open tabs"
+    },
+    "sleep-idle-tabs": {
+      "description": "Sleep idle tabs now"
     }
   },
   "content_security_policy": {

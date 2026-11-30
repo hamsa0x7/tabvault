@@ -19,7 +19,7 @@ export const GROUP_DOT_COLORS: Record<TabGroupColor, string> = {
 export const COPY_FORMAT_LABELS: Record<"titleAndUrl" | "markdown" | "json" | "csv" | "html" | "onetab", string> = {
   titleAndUrl: "Title & Address",
   markdown: "Markdown Links",
-  json: "TabVault File (JSON)",
+  json: "Kibo File (JSON)",
   csv: "Spreadsheet (CSV)",
   html: "Bookmarks Page (HTML)",
   onetab: "Address | Title List",

@@ -1,10 +1,10 @@
 {
   "extName": {
-    "message": "TabVault — Tab & Session Manager",
+    "message": "Kibo — Tab & Session Manager",
     "description": "Extension name shown in Chrome Web Store and extension management page"
   },
   "extShortName": {
-    "message": "TabVault",
+    "message": "Kibo",
     "description": "Short extension name"
   },
   "extDescription": {
@@ -12,7 +12,7 @@
     "description": "Extension description shown in Chrome Web Store"
   },
   "cmdOpenDashboard": {
-    "message": "Open TabVault Dashboard"
+    "message": "Open Kibo Dashboard"
   },
   "cmdSaveAllWindows": {
     "message": "Save all open windows as a session"

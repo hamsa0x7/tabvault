@@ -1,5 +1,5 @@
-import { countTabs, extractDomain, isRestorable, signature, uid } from "../shared/core.ts";
-import { getAllCollections, getSettings, putSnapshot, saveSettings } from "../shared/db.ts";
+import { countTabs, extractDomain, isRestorable, normalizeUrlForDedupe, signature, uid } from "../shared/core.ts";
+import { getAllCollections, getSettings, purgeExpiredTrash, putSnapshot, saveSettings } from "../shared/db.ts";
 import { openOrFocusDashboard } from "../shared/format.ts";
 import type { SearchHit, Settings } from "../shared/types.ts";
 import {
@@ -24,7 +24,18 @@ import {
   startupCheck,
   updateBadge,
 } from "./recovery.ts";
-import { checkIdleTabs, markTabActive, removeTabActivity, suspendTab, unsuspendIfPlaceholder } from "./suspender.ts";
+import { SNOOZE_ALARM_PREFIX, wakeDueSnoozedTabs, wakeSnoozedTab } from "./snooze.ts";
+import {
+  checkIdleTabs,
+  discardTabsByScope,
+  markTabActive,
+  recordMediaStop,
+  removeTabActivity,
+  scheduleMarkTabActive,
+  suspendGroupIfEligible,
+  suspendTab,
+  unsuspendIfPlaceholder,
+} from "./suspender.ts";
 import { checkForUpdates, recordPendingUpdate } from "./updates.ts";
 
 registerStartupCheckHook(() => {
@@ -123,8 +134,26 @@ function setupContextMenus(): Promise<void> {
       if (enabled.has("saveLink")) {
         createItem({ id: "st-save-link", title: "Save link to a new collection", contexts: ["link"] });
       }
+      if (enabled.has("saveSelection")) {
+        createItem({ id: "st-save-selection", title: "Save selection to a new collection", contexts: ["selection"] });
+      }
+      if (enabled.has("saveImage")) {
+        createItem({ id: "st-save-image", title: "Save image to a new collection", contexts: ["image"] });
+      }
+      if (enabled.has("keepOnlyTab")) {
+        createItem({ id: "st-keep-only", title: "Keep only this tab (save & close others)", contexts: ["page", "action"] });
+      }
       if (enabled.has("suspendTab")) {
         createItem({ id: "st-suspend-tab", title: "Sleep / suspend this tab", contexts: ["page"] });
+      }
+      if (enabled.has("discardLeft")) {
+        createItem({ id: "st-discard-left", title: "Sleep tabs on the left", contexts: ["page", "action"] });
+      }
+      if (enabled.has("discardRight")) {
+        createItem({ id: "st-discard-right", title: "Sleep tabs on the right", contexts: ["page", "action"] });
+      }
+      if (enabled.has("discardOthers")) {
+        createItem({ id: "st-discard-others", title: "Sleep tabs in other windows", contexts: ["page", "action"] });
       }
       if (enabled.has("sleepIdle")) {
         createItem({ id: "st-sleep-idle", title: "Sleep all idle tabs now", contexts: ["page", "action"] });
@@ -136,7 +165,7 @@ function setupContextMenus(): Promise<void> {
         createItem({ id: "st-dedupe-tabs", title: "Close duplicate open tabs", contexts: ["page", "action"] });
       }
       if (enabled.has("excludeDomain")) {
-        createItem({ id: "st-exclude-domain", title: "Exclude this website from TabVault", contexts: ["page"] });
+        createItem({ id: "st-exclude-domain", title: "Exclude this website from Kibo", contexts: ["page"] });
       }
 
       if (enabled.has("sendTabPrev")) {
@@ -241,7 +270,11 @@ chrome.alarms.onAlarm.addListener((alarm) => {
     );
   } else if (alarm.name === "dailySleep") void runDailySleep();
   else if (alarm.name === "offscreenCleanup") void cleanupOffscreenDownloads(true);
-  else if (alarm.name === "driveSync") {
+  else if (alarm.name.startsWith(SNOOZE_ALARM_PREFIX)) {
+    void wakeSnoozedTab(alarm.name.slice(SNOOZE_ALARM_PREFIX.length));
+  } else if (alarm.name === "retention") {
+    void purgeExpiredTrash(30);
+  } else if (alarm.name === "driveSync") {
     void (async () => {
       const s = await getSettings();
       if (!s.driveSyncEnabled || !s.driveAutoSync) return;
@@ -313,6 +346,8 @@ chrome.runtime.onStartup.addListener(async () => {
   await getRunId();
   await setupAlarms();
   await setupContextMenus();
+  void wakeDueSnoozedTabs();
+  void purgeExpiredTrash(30);
   await refreshLiveWindowCache();
   await runStartupPolicies();
   const s = await getSettings();
@@ -335,13 +370,54 @@ chrome.tabs.onCreated.addListener((tab) => {
   if (tab.id != null) void markTabActive(tab.id);
   scheduleSave();
   void updateBadge();
+  if (tab.id != null && tab.windowId != null) {
+    void (async () => {
+      const s = await getSettings();
+      if (s.tabLimitPerWindow > 0) {
+        const winTabs = await chrome.tabs.query({ windowId: tab.windowId });
+        const looseCount = winTabs.filter((t) => !t.pinned).length;
+        if (looseCount > s.tabLimitPerWindow && winTabs.length > 1) {
+          await chrome.windows.create({ tabId: tab.id, focused: true }).catch(() => {});
+        }
+      }
+    })();
+  }
 });
 
-chrome.tabs.onUpdated.addListener((_id, ch, tab) => {
+chrome.tabs.onUpdated.addListener((tabId, ch, tab) => {
+  if (ch.audible === false) void recordMediaStop(tabId);
   if (ch.url || ch.status === "complete" || ch.pinned !== undefined || ch.groupId !== undefined) {
     scheduleSave();
   }
-  if ((ch.url || ch.status === "complete") && tab?.windowId != null) {
+  if (ch.url && tab?.windowId != null) {
+    void (async () => {
+      const s = await getSettings();
+      if (s.preventDuplicateTabs && isRestorable(ch.url!)) {
+        const norm = normalizeUrlForDedupe(ch.url!, { stripTracking: s.dedupeStripTrackingParams, rules: s.dedupeUrlRules });
+        const all = await chrome.tabs.query({ windowType: "normal" });
+        const existing = all.find((t) => {
+          if (t.id == null || t.id === tabId) return false;
+          const u = t.pendingUrl || t.url || "";
+          return isRestorable(u) && normalizeUrlForDedupe(u, { stripTracking: s.dedupeStripTrackingParams, rules: s.dedupeUrlRules }) === norm;
+        });
+        if (existing?.id != null) {
+          const latest = await chrome.tabs.get(tabId).catch(() => null);
+          const latestUrl = latest?.pendingUrl || latest?.url || "";
+          if (
+            latest &&
+            isRestorable(latestUrl) &&
+            normalizeUrlForDedupe(latestUrl, { stripTracking: s.dedupeStripTrackingParams, rules: s.dedupeUrlRules }) === norm
+          ) {
+            if (existing.windowId != null) await chrome.windows.update(existing.windowId, { focused: true }).catch(() => {});
+            await chrome.tabs.update(existing.id, { active: true }).catch(() => {});
+            await chrome.tabs.remove(tabId).catch(() => {});
+          }
+          return;
+        }
+      }
+      void maybeLiveAutoGroup(tab.windowId);
+    })();
+  } else if (ch.status === "complete" && tab?.windowId != null) {
     void maybeLiveAutoGroup(tab.windowId);
   }
 });
@@ -415,9 +491,70 @@ async function maybeLiveAutoUngroup(windowId: number): Promise<void> {
   }
 }
 
+const MRU_STORAGE_KEY = "mruTabStack";
+const MRU_MAX = 20;
+
+async function pushMruTab(tabId: number, windowId: number): Promise<void> {
+  try {
+    const data = await chrome.storage.session.get(MRU_STORAGE_KEY);
+    const list: Array<{ tabId: number; windowId: number }> = Array.isArray(data[MRU_STORAGE_KEY])
+      ? data[MRU_STORAGE_KEY]
+      : [];
+    const last = list[list.length - 1];
+    if (last && last.tabId === tabId && last.windowId === windowId) return;
+    const filtered = list.filter((x) => x.tabId !== tabId);
+    filtered.push({ tabId, windowId });
+    while (filtered.length > MRU_MAX) filtered.shift();
+    await chrome.storage.session.set({ [MRU_STORAGE_KEY]: filtered });
+  } catch {
+    // ignore session storage errors
+  }
+}
+
+async function switchToPreviousActiveTab(): Promise<void> {
+  try {
+    const data = await chrome.storage.session.get(MRU_STORAGE_KEY);
+    const list: Array<{ tabId: number; windowId: number }> = Array.isArray(data[MRU_STORAGE_KEY])
+      ? data[MRU_STORAGE_KEY]
+      : [];
+    while (list.length > 1) {
+      const target = list[list.length - 2];
+      try {
+        const tab = await chrome.tabs.get(target.tabId);
+        if (tab.id != null) {
+          await chrome.tabs.update(tab.id, { active: true });
+          if (tab.windowId != null) {
+            await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+          }
+          return;
+        }
+      } catch {
+        list.splice(list.length - 2, 1);
+      }
+    }
+    await chrome.storage.session.set({ [MRU_STORAGE_KEY]: list });
+  } catch {
+    // ignore
+  }
+}
+
 chrome.tabs.onActivated.addListener((info) => {
-  void markTabActive(info.tabId);
+  void getSettings().then((s) => {
+    scheduleMarkTabActive(info.tabId, s.suspenderDebounceSec);
+    if (s.autoCollapseUnfocusedGroups && chrome.tabGroups?.query) {
+      void (async () => {
+        const activeTab = await chrome.tabs.get(info.tabId).catch(() => null);
+        const groups = await chrome.tabGroups.query({ windowId: info.windowId }).catch(() => []);
+        for (const g of groups) {
+          if (activeTab?.groupId !== g.id && !g.collapsed) {
+            await chrome.tabGroups.update(g.id, { collapsed: true }).catch(() => {});
+          }
+        }
+      })();
+    }
+  });
   void unsuspendIfPlaceholder(info.tabId);
+  void pushMruTab(info.tabId, info.windowId);
 });
 
 chrome.tabs.onMoved.addListener(() => scheduleSave());
@@ -434,7 +571,28 @@ chrome.windows.onRemoved.addListener((windowId) => {
 });
 
 if (chrome.tabGroups) {
-  chrome.tabGroups.onUpdated.addListener(() => scheduleSave());
+  chrome.tabGroups.onUpdated.addListener((group) => {
+    scheduleSave();
+    void getSettings().then(async (s) => {
+      if (!group.collapsed && s.autoCollapseUnfocusedGroups) {
+        const groups = await chrome.tabGroups.query({ windowId: group.windowId }).catch(() => []);
+        for (const g of groups) {
+          if (g.id !== group.id && !g.collapsed) {
+            await chrome.tabGroups.update(g.id, { collapsed: true }).catch(() => {});
+          }
+        }
+      }
+      if (!group.collapsed && s.autoActivateTabInFocusedGroup) {
+        const tabs = await chrome.tabs.query({ windowId: group.windowId, groupId: group.id }).catch(() => []);
+        const target = tabs.find((t) => t.id != null && !t.active);
+        if (target?.id != null) await chrome.tabs.update(target.id, { active: true }).catch(() => {});
+      }
+      if (group.collapsed && s.groupCollapseAutoDiscard) {
+        const tabs = await chrome.tabs.query({ windowId: group.windowId, groupId: group.id }).catch(() => []);
+        await suspendGroupIfEligible(tabs, s).catch(() => {});
+      }
+    });
+  });
 }
 
 async function saveAllWindowsAsSession(s: Settings, windowId?: number): Promise<void> {
@@ -465,7 +623,7 @@ async function saveAllWindowsAsSession(s: Settings, windowId?: number): Promise<
 let badgeFlashTimer: ReturnType<typeof setTimeout> | null = null;
 
 function notifyContextAction(message: string, ok = true): void {
-  void chrome.runtime.sendMessage({ type: "tabvault:toast", message }).catch(() => {});
+  void chrome.runtime.sendMessage({ type: "kibo:toast", message }).catch(() => {});
   if (chrome.action?.setBadgeText) {
     if (badgeFlashTimer) clearTimeout(badgeFlashTimer);
     void chrome.action.setBadgeBackgroundColor?.({ color: ok ? "#16A34A" : "#D9383A" }).catch(() => {});
@@ -519,12 +677,63 @@ chrome.contextMenus?.onClicked.addListener(async (info, tab) => {
     } else if (id === "st-save-link") {
       const linkUrl = info.linkUrl || "";
       if (linkUrl && isRestorable(linkUrl)) {
-        const linkText = (info as { linkText?: string }).linkText?.trim() || linkUrl;
-        await handlers.addTabsToCollection({ tabs: [{ url: linkUrl, title: linkText }] });
+        let linkText = (info as { linkText?: string }).linkText?.trim() || "";
+        if (!linkText && tab?.id != null && (await chrome.permissions.contains({ permissions: ["scripting"] }).catch(() => false))) {
+          const res = await chrome.scripting
+            .executeScript({
+              target: { tabId: tab.id },
+              func: (targetHref: string) => {
+                for (const a of document.links) {
+                  if (a.href === targetHref && a.textContent?.trim()) return a.textContent.trim();
+                }
+                return "";
+              },
+              args: [linkUrl],
+            })
+            .catch(() => []);
+          linkText = String(res[0]?.result || "").trim();
+        }
+        await handlers.addTabsToCollection({ tabs: [{ url: linkUrl, title: linkText || linkUrl }] });
         notifyContextAction("Saved link to a new collection.");
       } else {
         notifyContextAction("Link cannot be saved.", false);
       }
+    } else if (id === "st-save-selection") {
+      const text = (info.selectionText || "").trim();
+      const pageUrl = info.pageUrl || tab?.url || "";
+      if (text) {
+        const col = await handlers.createCollection({ title: `Note · ${extractDomain(pageUrl) || "Selection"}` });
+        col.items.push({
+          id: uid(),
+          itemType: "note",
+          url: isRestorable(pageUrl) ? pageUrl : "",
+          title: text.slice(0, 120),
+          notes: text.slice(0, 2000),
+          addedAt: Date.now(),
+        });
+        await handlers.saveCollection({ col });
+        notifyContextAction("Saved selection as note.");
+      }
+    } else if (id === "st-save-image") {
+      const srcUrl = info.srcUrl || "";
+      if (srcUrl && isRestorable(srcUrl)) {
+        await handlers.addTabsToCollection({ tabs: [{ url: srcUrl, title: `Image · ${extractDomain(srcUrl) || "Saved"}` }] });
+        notifyContextAction("Saved image to a new collection.");
+      }
+    } else if (id === "st-keep-only") {
+      if (tab?.id != null) {
+        const res = await handlers.keepOnlyTabs({ keepTabIds: [tab.id], windowId: tab.windowId });
+        notifyContextAction(res.closedCount ? `Kept this tab & saved ${res.closedCount} others.` : "Saved other tabs.");
+      }
+    } else if (id === "st-discard-left") {
+      const count = await discardTabsByScope("lefts", tab?.windowId);
+      notifyContextAction(count ? `Slept ${count} left tab${count === 1 ? "" : "s"}.` : "No tabs to sleep.");
+    } else if (id === "st-discard-right") {
+      const count = await discardTabsByScope("rights", tab?.windowId);
+      notifyContextAction(count ? `Slept ${count} right tab${count === 1 ? "" : "s"}.` : "No tabs to sleep.");
+    } else if (id === "st-discard-others") {
+      const count = await discardTabsByScope("otherWindows", tab?.windowId);
+      notifyContextAction(count ? `Slept ${count} tab${count === 1 ? "" : "s"} in other windows.` : "No tabs to sleep.");
     } else if (id === "st-suspend-tab") {
       if (tab && (await suspendTab(tab, s))) {
         notifyContextAction("Tab suspended.");
@@ -560,7 +769,7 @@ chrome.contextMenus?.onClicked.addListener(async (info, tab) => {
         const pattern = `*://${host}/*`;
         if (!s.ignoreUrlPatterns.includes(pattern)) {
           await saveSettings({ ignoreUrlPatterns: [...s.ignoreUrlPatterns, pattern] });
-          notifyContextAction(`Excluded ${host} from TabVault.`);
+          notifyContextAction(`Excluded ${host} from Kibo.`);
         } else {
           notifyContextAction(`${host} is already excluded.`);
         }
@@ -593,6 +802,16 @@ chrome.commands?.onCommand.addListener(async (cmd) => {
     await collapseTabsToCollection("currentWindow", s).catch(() => {});
   } else if (cmd === "nuke-all-windows") {
     await collapseTabsToCollection("nukeAll", s).catch(() => {});
+  } else if (cmd === "switch-previous-tab") {
+    await switchToPreviousActiveTab();
+  } else if (cmd === "toggle-collapse-groups") {
+    await handlers.toggleCollapseAllGroups();
+  } else if (cmd === "group-by-domain") {
+    await handlers.groupWindowByDomain();
+  } else if (cmd === "dedupe-open-tabs") {
+    await handlers.dedupeOpenTabs();
+  } else if (cmd === "sleep-idle-tabs") {
+    await checkIdleTabs(true);
   }
 });
 

@@ -5,7 +5,7 @@ import { ConfirmDialog } from "../../components/ConfirmDialog.tsx";
 import { EmptyStateCard, OnboardingCard } from "../../components/OnboardingCard.tsx";
 import { Button, GlobalTooltip, Input, TabFavicon, cn } from "../../components/ui.tsx";
 import { useCompactSurfaceController } from "../../hooks/useCompactSurfaceController.ts";
-import { formatTabDisplayUrl } from "../../shared/core.ts";
+import { formatTabDisplayUrl, type DuplicateTabGroup } from "../../shared/core.ts";
 import { formatTimestamp, openOrFocusDashboard, plural } from "../../shared/format.ts";
 import { t } from "../../shared/i18n.ts";
 import { useOnboarding } from "../../shared/onboarding.ts";
@@ -18,6 +18,7 @@ export function SidePanelApp() {
     openWindows,
     metas,
     collections,
+    windowMeta,
     query: filter,
     setQuery: setFilter,
     searchSource,
@@ -31,6 +32,9 @@ export function SidePanelApp() {
     confirmSwitchSpace,
     toast,
     showToast,
+    canUndoAutoGroup,
+    setCanUndoAutoGroup,
+    undoAutoGroup,
     tipDismissed,
     dismissTip,
     searchInputRef,
@@ -43,9 +47,18 @@ export function SidePanelApp() {
   const [sessionName, setSessionName] = useState("");
   const [saving, setSaving] = useState(false);
   const [confirmCloseWin, setConfirmCloseWin] = useState(false);
+  const [dupInspectorOpen, setDupInspectorOpen] = useState(false);
+  const [dupGroups, setDupGroups] = useState<DuplicateTabGroup[]>([]);
+  const [editingWinName, setEditingWinName] = useState(false);
+  const [winNameDraft, setWinNameDraft] = useState("");
+  const currentWinId = openWindows[Math.min(activeWinIdx, Math.max(0, openWindows.length - 1))]?.id;
+
+  useEffect(() => {
+    setEditingWinName(false);
+  }, [currentWinId]);
   const [formGuardDismissed, setFormGuardDismissed] = useState(() => {
     try {
-      return localStorage.getItem("tabvault:formGuardPromptDismissed") === "1";
+      return localStorage.getItem("kibo:formGuardPromptDismissed") === "1";
     } catch {
       return false;
     }
@@ -145,9 +158,9 @@ export function SidePanelApp() {
       {/* Pinned Header */}
       <header className="px-3 py-2 bg-[var(--st-surface)] border-b border-[var(--st-border)] flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
-          <img src="icons/logo.svg" alt="TabVault" className="w-5 h-5 rounded" />
+          <img src="icons/logo.svg" alt="Kibo" className="w-5 h-5 rounded" />
           <div className="min-w-0">
-            <div className="font-bold text-[13.5px] leading-tight truncate">TabVault</div>
+            <div className="font-bold text-[13.5px] leading-tight truncate">Kibo</div>
             <div className="text-[11px] text-[var(--st-muted)] truncate tabular-nums flex items-center gap-1.5">
               {state?.lastSaveAt ? (
                 <>
@@ -347,7 +360,7 @@ export function SidePanelApp() {
               onClick={() => {
                 setFormGuardDismissed(true);
                 try {
-                  localStorage.setItem("tabvault:formGuardPromptDismissed", "1");
+                  localStorage.setItem("kibo:formGuardPromptDismissed", "1");
                 } catch {
                   /* ignore */
                 }
@@ -564,27 +577,104 @@ export function SidePanelApp() {
               <div className="py-10 text-center text-[12px] text-[var(--st-muted)]">No open windows.</div>
             ) : (
             <div className="space-y-1.5">
-              <div className="px-1 flex items-center justify-between gap-2">
-                <span className="text-[11px] font-medium text-[var(--st-muted)] tabular-nums">
-                  {plural(currentWin.tabs.length, "open tab")}
-                </span>
-                <div className="flex items-center gap-1">
-                  {duplicateOpenCount > 0 && (
-                    <Button
-                      variant="outline"
-                      className="h-6 px-2 text-[11px]"
-                      title="Close duplicate open tabs across all windows (keeps pinned and active tabs)"
-                      onClick={() =>
-                        void sendBg<{ closed: number }>("dedupeOpenTabs")
-                          .then((r) => {
-                            showToast(r.closed ? `Tidied ${plural(r.closed, "duplicate tab")}` : "All clean — no duplicates");
+              <div className="px-1 flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  {editingWinName && currentWin.id != null ? (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        setEditingWinName(false);
+                        void sendBg("setWindowMeta", { windowId: currentWin.id!, name: winNameDraft })
+                          .then(() => refresh())
+                          .catch(() => {});
+                      }}
+                      className="flex items-center gap-1"
+                    >
+                      <Input
+                        value={winNameDraft}
+                        onChange={(e) => setWinNameDraft(e.target.value)}
+                        placeholder="Window name..."
+                        className="h-6 w-28 text-[11px]"
+                        autoFocus
+                      />
+                      <Button type="submit" variant="outline" className="h-6 px-1.5 text-[10px]">
+                        Save
+                      </Button>
+                    </form>
+                  ) : (
+                    <button
+                      type="button"
+                      title="Click to name this window (persists across restarts)"
+                      onClick={() => {
+                        setWinNameDraft(currentWin.id != null ? windowMeta[String(currentWin.id)]?.name || "" : "");
+                        setEditingWinName(true);
+                      }}
+                      className="text-[11px] font-medium text-[var(--st-muted)] hover:text-[var(--st-ink)] tabular-nums truncate cursor-pointer"
+                    >
+                      {currentWin.id != null && windowMeta[String(currentWin.id)]?.name
+                        ? `${windowMeta[String(currentWin.id)].name} · `
+                        : ""}
+                      {plural(currentWin.tabs.length, "open tab")}
+                    </button>
+                  )}
+                  {state?.settings.suspenderEnabled && (
+                    <button
+                      type="button"
+                      title="Pause or resume automatic tab sleeping"
+                      onClick={() => {
+                        const paused = Boolean(state.settings.suspenderPausedUntil && state.settings.suspenderPausedUntil > Date.now());
+                        void sendBg("pauseSuspender", { minutes: paused ? 0 : 60 })
+                          .then(() => {
+                            showToast(paused ? "Tab sleeping resumed." : "Tab sleeping paused for 1h.");
                             return refresh();
                           })
-                          .catch((e) => showToast(String((e as Error)?.message || e)))
-                      }
+                          .catch(() => {});
+                      }}
+                      className="px-1.5 py-0.5 rounded border border-[var(--st-border)] text-[10px] text-[var(--st-muted)] hover:text-[var(--st-ink)] cursor-pointer"
                     >
-                      Close {duplicateOpenCount} Duplicates
-                    </Button>
+                      {state.settings.suspenderPausedUntil && state.settings.suspenderPausedUntil > Date.now()
+                        ? "Sleep Paused (Resume)"
+                        : "Pause Sleep 1h"}
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-1">
+                  {duplicateOpenCount > 0 && (
+                    <>
+                      <Button
+                        variant="outline"
+                        className="h-6 px-2 text-[11px]"
+                        title="Inspect duplicate tab pairs before closing"
+                        onClick={() => {
+                          if (!dupInspectorOpen) {
+                            void sendBg("findDuplicateOpenTabs").then((g) => {
+                              setDupGroups(g);
+                              setDupInspectorOpen(true);
+                            });
+                          } else {
+                            setDupInspectorOpen(false);
+                          }
+                        }}
+                      >
+                        Inspect ({duplicateOpenCount})
+                      </Button>
+                      <Button
+                        variant="outline"
+                        className="h-6 px-2 text-[11px]"
+                        title="Close duplicate open tabs across all windows (keeps pinned and active tabs)"
+                        onClick={() =>
+                          void sendBg<{ closed: number }>("dedupeOpenTabs")
+                            .then((r) => {
+                              setDupInspectorOpen(false);
+                              showToast(r.closed ? `Tidied ${plural(r.closed, "duplicate tab")}` : "All clean — no duplicates");
+                              return refresh();
+                            })
+                            .catch((e) => showToast(String((e as Error)?.message || e)))
+                        }
+                      >
+                        Close {duplicateOpenCount} Duplicates
+                      </Button>
+                    </>
                   )}
                   <Button
                     variant="outline"
@@ -599,6 +689,7 @@ export function SidePanelApp() {
                         windowId: currentWin.id,
                       })
                         .then((r) => {
+                          if (r.grouped) setCanUndoAutoGroup(true);
                           showToast(
                             r.ungrouped
                               ? `Ungrouped ${plural(r.ungrouped, "tab")}`
@@ -616,8 +707,81 @@ export function SidePanelApp() {
                       ? "Ungroup Tabs"
                       : "Group by Domain"}
                   </Button>
+                  {((currentWin.groups?.length ?? 0) > 0 || currentWin.tabs.some((t) => t.groupKey != null)) ? (
+                    <Button
+                      variant="outline"
+                      className="h-6 px-2 text-[11px]"
+                      title="Collapse or expand all tab groups in this window"
+                      onClick={() =>
+                        void sendBg("toggleCollapseAllGroups", { windowId: currentWin.id })
+                          .then((r) => {
+                            showToast(r.collapsed ? `Collapsed ${r.count} groups` : `Expanded ${r.count} groups`);
+                            return refresh();
+                          })
+                          .catch((e) => showToast(String((e as Error)?.message || e)))
+                      }
+                    >
+                      Toggle
+                    </Button>
+                  ) : (
+                    <Button
+                      variant="outline"
+                      className="h-6 px-2 text-[11px]"
+                      title="Group tabs by last access recency"
+                      onClick={() =>
+                        void sendBg("groupByLastAccess", { windowId: currentWin.id })
+                          .then((r) => {
+                            if (r.grouped) setCanUndoAutoGroup(true);
+                            showToast(r.grouped ? `Grouped ${plural(r.grouped, "tab")} by recency` : "Need 2+ tabs in a recency bucket");
+                            return refresh();
+                          })
+                          .catch((e) => showToast(String((e as Error)?.message || e)))
+                      }
+                    >
+                      Recency
+                    </Button>
+                  )}
                 </div>
               </div>
+              {dupInspectorOpen && dupGroups.length > 0 && (
+                <div className="rounded-lg border border-[var(--st-border)] bg-[var(--st-subtle)]/50 p-2 space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px] font-semibold">
+                    <span>Duplicate Pairs ({dupGroups.length})</span>
+                    <button
+                      type="button"
+                      onClick={() => setDupInspectorOpen(false)}
+                      className="text-[var(--st-muted)] hover:text-[var(--st-ink)] cursor-pointer"
+                    >
+                      Close
+                    </button>
+                  </div>
+                  {dupGroups.map((g) => (
+                    <div key={g.normalizedUrl} className="rounded border border-[var(--st-border)] bg-[var(--st-surface)] p-1.5 space-y-1 text-[11px]">
+                      <div className="truncate font-medium text-[var(--st-ink)]">Keep: {g.keep.title}</div>
+                      {g.duplicates.map((d) => (
+                        <div key={d.id} className="flex items-center justify-between gap-2 text-[var(--st-muted)] pl-2">
+                          <span className="truncate">Dup: {d.title}</span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void sendBg("closeTabIds", { tabIds: [d.id] })
+                                .then(() => sendBg("findDuplicateOpenTabs"))
+                                .then((next) => {
+                                  setDupGroups(next);
+                                  if (next.length === 0) setDupInspectorOpen(false);
+                                  return refresh();
+                                })
+                            }
+                            className="shrink-0 text-[10px] px-1.5 py-0.5 rounded border border-[var(--st-border)] hover:bg-[var(--st-subtle)] cursor-pointer"
+                          >
+                            Close
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  ))}
+                </div>
+              )}
               <div className="rounded-lg border border-[var(--st-border)] bg-[var(--st-surface)] divide-y divide-[var(--st-border)]">
                 {currentWin.tabs
                   .filter((t) => !q || `${t.title} ${t.url}`.toLowerCase().includes(q))
@@ -741,7 +905,7 @@ export function SidePanelApp() {
                 <Button
                   variant="outline"
                   className="h-8 px-2.5 text-[11.5px] shrink-0"
-                  title="Mirror collections to Other Bookmarks > TabVault for Chrome Mobile"
+                  title="Mirror collections to Other Bookmarks > Kibo for Chrome Mobile"
                   onClick={async () => {
                     try {
                       if (chrome?.permissions?.request) {
@@ -753,7 +917,7 @@ export function SidePanelApp() {
                       }
                       await sendBg("setSettings", { patch: { mirrorToBookmarks: true } });
                       await refresh();
-                      showToast("Synced to Other Bookmarks > TabVault for Chrome Mobile");
+                      showToast("Synced to Other Bookmarks > Kibo for Chrome Mobile");
                     } catch (e) {
                       showToast(String((e as Error)?.message || e));
                     }
@@ -926,9 +1090,18 @@ export function SidePanelApp() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-3 left-1/2 -translate-x-1/2 z-[100] px-3 py-1.5 rounded-full bg-[var(--st-ink)] text-[var(--st-surface)] text-[11.5px] font-medium shadow-lg"
+          className="fixed bottom-3 left-1/2 -translate-x-1/2 z-[100] px-3 py-1.5 rounded-full bg-[var(--st-ink)] text-[var(--st-surface)] text-[11.5px] font-medium shadow-lg flex items-center gap-2"
         >
-          {toast}
+          <span>{toast}</span>
+          {canUndoAutoGroup && (
+            <button
+              type="button"
+              onClick={() => void undoAutoGroup()}
+              className="underline font-semibold text-[11px] cursor-pointer"
+            >
+              Undo
+            </button>
+          )}
         </div>
       )}
       <GlobalTooltip />

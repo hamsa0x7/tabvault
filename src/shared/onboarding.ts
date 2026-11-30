@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 
-const DISMISSED_KEY = "tabvault:guideDismissed";
-const GUIDE_SEEN_KEY = "tabvault:onboardingGuideSeen";
-const ACTIVE_KEY = "tabvault:onboardingActive";
+const DISMISSED_KEY = "kibo:guideDismissed";
+const GUIDE_SEEN_KEY = "kibo:onboardingGuideSeen";
+const ACTIVE_KEY = "kibo:onboardingActive";
 
 export interface OnboardingProgress {
   savedSession: boolean;

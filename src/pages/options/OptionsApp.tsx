@@ -15,6 +15,7 @@ import { Button, GlobalTooltip, Input, Switch, cn } from "../../components/ui.ts
 import { sanitizeSettingsPatch } from "../../shared/db.ts";
 import { DEFAULT_SETTINGS } from "../../shared/defaults.ts";
 import { applyTheme, formatTimestamp, openOrFocusDashboard, plural, triggerTextDownload } from "../../shared/format.ts";
+import { exportSettingsJson, parseSettingsJson } from "../../shared/import-export.ts";
 import { sendBg } from "../../shared/rpc.ts";
 import type { AppStateSummary, CopyTemplate, Settings, TabGroupColor, UpdateCheckResult } from "../../shared/types.ts";
 import {
@@ -114,7 +115,7 @@ export function OptionsApp({
       } else if (res.hasUpdate && res.latestVersion) {
         notify(`New release v${res.latestVersion} is available.`);
       } else {
-        notify(`TabVault v${res.currentVersion} is up to date.`);
+        notify(`Kibo v${res.currentVersion} is up to date.`);
       }
     } catch {
       notify("Could not check for updates right now.");
@@ -172,7 +173,7 @@ export function OptionsApp({
         <aside className="w-full md:w-[248px] shrink-0 bg-[var(--st-surface)] border-b md:border-b-0 md:border-r border-[var(--st-border)] flex flex-col">
           <div className="h-14 px-4 flex items-center justify-between border-b border-[var(--st-border)]">
             <div className="flex items-center gap-2.5">
-              <img src="icons/logo.svg" alt="TabVault" className="w-6 h-6 rounded" />
+              <img src="icons/logo.svg" alt="Kibo" className="w-6 h-6 rounded" />
               <span className="font-semibold text-[15px] tracking-tight">Settings</span>
             </div>
             <Button
@@ -246,7 +247,7 @@ export function OptionsApp({
             <>
               <Card title="Essentials">
                 <SettingRow
-                  title="Clicking the TabVault extension icon"
+                  title="Clicking the Kibo extension icon"
                   description="Choose whether clicking the toolbar icon opens the Side Panel, the Quick Popup, the full Dashboard, or saves tabs."
                 >
                   <RowSelect
@@ -332,7 +333,7 @@ export function OptionsApp({
                 </SettingRow>
                 <SettingRow
                   title="Keyboard shortcuts"
-                  description="Defaults: Alt+Shift+P (open TabVault), Alt+Shift+D (Dashboard), Alt+Shift+S (save all windows), Alt+Shift+W (save & close window)."
+                  description="Defaults: Alt+Shift+P (open Kibo), Alt+Shift+D (Dashboard), Alt+Shift+S (save all windows), Alt+Shift+W (save & close window)."
                 >
                   <Button
                     variant="outline"
@@ -347,7 +348,7 @@ export function OptionsApp({
               <Card title="Right-Click Context Menu">
                 <SettingRow
                   title="Enable right-click context menu"
-                  description="Show TabVault actions when right-clicking a webpage or the extension icon."
+                  description="Show Kibo actions when right-clicking a webpage or the extension icon."
                 >
                   <RowSwitch
                     checked={settings.contextMenuEnabled}
@@ -360,7 +361,7 @@ export function OptionsApp({
                       <div>
                         <div className="text-[13px] font-medium">Standard Menu Items</div>
                         <p className="text-[12px] text-[var(--st-muted)] mt-0.5">
-                          Choose which default TabVault actions appear in your browser right-click menu. Hover any item for details.
+                          Choose which default Kibo actions appear in your browser right-click menu. Hover any item for details.
                         </p>
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -436,7 +437,7 @@ export function OptionsApp({
                 </SettingRow>
                 <SettingRow
                   title="Periodic check interval"
-                  description="How often TabVault checks for changes even if no tab event fired."
+                  description="How often Kibo checks for changes even if no tab event fired."
                 >
                   <RowSelect
                     value={String(settings.autoSaveIntervalMin)}
@@ -620,7 +621,7 @@ export function OptionsApp({
           {category === "general" && (
             <Card title="Updates & About">
               <SettingRow
-                title={`TabVault v${updateInfo?.currentVersion || chrome.runtime?.getManifest?.().version || "1.0.0"}`}
+                title={`Kibo v${updateInfo?.currentVersion || chrome.runtime?.getManifest?.().version || "1.0.0"}`}
                 description={
                   updateInfo?.pendingUpdateVersion
                     ? `Update v${updateInfo.pendingUpdateVersion} downloaded and ready to apply.`
@@ -628,7 +629,7 @@ export function OptionsApp({
                       ? `New release v${updateInfo.latestVersion} is available.`
                       : updateInfo?.checkedAt
                         ? `Up to date · Last checked ${formatTimestamp(updateInfo.checkedAt)}`
-                        : "Check for new TabVault releases and release notes."
+                        : "Check for new Kibo releases and release notes."
                 }
               >
                 <div className="flex items-center gap-2 shrink-0">
@@ -668,7 +669,7 @@ export function OptionsApp({
               </SettingRow>
               <SettingRow
                 title="Check for release notes on startup"
-                description="Checks for new TabVault releases in the background when your browser starts."
+                description="Checks for new Kibo releases in the background when your browser starts."
               >
                 <RowSwitch
                   checked={settings.checkUpdatesOnStartup}
@@ -677,7 +678,7 @@ export function OptionsApp({
               </SettingRow>
               <SettingRow
                 title="Privacy Policy &amp; Open-Source Licenses"
-                description="Review how TabVault handles local data, permissions, and third-party notices."
+                description="Review how Kibo handles local data, permissions, and third-party notices."
               >
                 <div className="flex flex-wrap items-center gap-3 text-[12px] shrink-0">
                   <a
@@ -725,7 +726,7 @@ export function OptionsApp({
                   <option value="recoveryBanner">Show restore alert &amp; badge</option>
                   <option value="restorePrevious">Automatically restore missing tabs</option>
                   <option value="openStartupSessions">Open startup-pinned sessions</option>
-                  <option value="openDashboard">Open TabVault dashboard</option>
+                  <option value="openDashboard">Open Kibo dashboard</option>
                   <option value="ask">Ask in popup</option>
                   <option value="none">Do nothing</option>
                 </RowSelect>
@@ -937,7 +938,7 @@ export function OptionsApp({
                 </SettingRow>
                 <div className="px-4 py-3 bg-[var(--st-subtle)]/50 border-b border-[var(--st-border)] flex flex-wrap items-center justify-between gap-2 text-[12px]">
                   <p className="text-[var(--st-muted)] leading-snug max-w-2xl">
-                    <strong className="text-[var(--st-ink)]">Recommended:</strong> Use your browser&apos;s built-in Memory Saver for everyday tab sleeping. Only enable TabVault&apos;s sleeper below if you want extra rules (exact timers, active-tab caps, wildcard whitelists, or unsaved-form checks)—and use carefully, as sleeping a tab discards its in-memory state until reloaded.
+                    <strong className="text-[var(--st-ink)]">Recommended:</strong> Use your browser&apos;s built-in Memory Saver for everyday tab sleeping. Only enable Kibo&apos;s sleeper below if you want extra rules (exact timers, active-tab caps, wildcard whitelists, or unsaved-form checks)—and use carefully, as sleeping a tab discards its in-memory state until reloaded.
                   </p>
                   <Button
                     variant="outline"
@@ -990,7 +991,7 @@ export function OptionsApp({
                 </SettingRow>
                 <SettingRow
                   title="Sleep method"
-                  description="Built-in browser sleep frees RAM natively; placeholder page shows a lightweight TabVault screen instead."
+                  description="Built-in browser sleep frees RAM natively; placeholder page shows a lightweight Kibo screen instead."
                 >
                   <RowSelect
                     value={settings.suspendBackend}
@@ -1030,7 +1031,7 @@ export function OptionsApp({
                   title="Avoid sleeping tabs with typed form text"
                   description={
                     settings.guardUnsavedForms && state?.scriptingPermissionGranted === false
-                      ? "Permission needed so TabVault can check pages for unsaved input."
+                      ? "Permission needed so Kibo can check pages for unsaved input."
                       : "Checks whether a background tab has unsaved input before putting it to sleep."
                   }
                 >
@@ -1063,6 +1064,99 @@ export function OptionsApp({
                       }}
                     />
                   </div>
+                </SettingRow>
+                <SettingRow
+                  title="Sleep tabs when their Tab Group is collapsed"
+                  description="Automatically discard non-active tabs when you collapse a Chrome Tab Group."
+                >
+                  <RowSwitch
+                    checked={settings.groupCollapseAutoDiscard}
+                    onCheckedChange={(v) => void patchSettings({ groupCollapseAutoDiscard: v })}
+                  />
+                </SettingRow>
+                <SettingRow
+                  title="Pause sleeping when system is idle or locked"
+                  description="Requires optional idle permission so timers pause while you are away."
+                >
+                  <RowSwitch
+                    checked={settings.suspenderPauseOnIdle}
+                    onCheckedChange={async (v) => {
+                      if (v && !(await ensureOptionalPermission({ permissions: ["idle"] }))) {
+                        notify("Idle permission was not granted.");
+                        return;
+                      }
+                      await patchSettings({ suspenderPauseOnIdle: v });
+                    }}
+                  />
+                </SettingRow>
+                <SettingRow
+                  title="Inactivity timer debounce (seconds)"
+                  description="How long a tab must stay active before resetting its sleep timer."
+                >
+                  <RowInput
+                    type="number"
+                    min={0}
+                    max={30}
+                    value={String(settings.suspenderDebounceSec)}
+                    onChange={(e) => void patchSettings({ suspenderDebounceSec: Math.max(0, Math.min(30, Number(e.target.value) || 0)) })}
+                  />
+                </SettingRow>
+                <SettingRow
+                  title="Active Hours schedule for tab sleeping"
+                  description="Only run automatic tab sleeping during configured hours."
+                >
+                  <div className="flex items-center gap-2">
+                    <RowSwitch
+                      checked={settings.suspenderActiveHours.enabled}
+                      onCheckedChange={(v) =>
+                        void patchSettings({ suspenderActiveHours: { ...settings.suspenderActiveHours, enabled: v } })
+                      }
+                    />
+                    {settings.suspenderActiveHours.enabled && (
+                      <>
+                        <Input
+                          type="time"
+                          value={settings.suspenderActiveHours.start}
+                          onChange={(e) =>
+                            void patchSettings({
+                              suspenderActiveHours: { ...settings.suspenderActiveHours, start: e.target.value },
+                            })
+                          }
+                          className="w-24 h-8 text-[12px]"
+                        />
+                        <span className="text-[12px] text-[var(--st-muted)]">to</span>
+                        <Input
+                          type="time"
+                          value={settings.suspenderActiveHours.end}
+                          onChange={(e) =>
+                            void patchSettings({
+                              suspenderActiveHours: { ...settings.suspenderActiveHours, end: e.target.value },
+                            })
+                          }
+                          className="w-24 h-8 text-[12px]"
+                        />
+                      </>
+                    )}
+                  </div>
+                </SettingRow>
+                <SettingRow
+                  title="Memory pressure threshold (%)"
+                  description="Sleep oldest tabs when system RAM usage exceeds this % (0 = off; uses optional system.memory)."
+                >
+                  <RowInput
+                    type="number"
+                    min={0}
+                    max={98}
+                    value={String(settings.suspenderMemoryPressurePct)}
+                    onChange={async (e) => {
+                      const pct = Math.max(0, Math.min(98, Number(e.target.value) || 0));
+                      if (pct > 0 && !(await ensureOptionalPermission({ permissions: ["system.memory"] }))) {
+                        notify("System memory permission was not granted.");
+                        return;
+                      }
+                      await patchSettings({ suspenderMemoryPressurePct: pct });
+                    }}
+                  />
                 </SettingRow>
                 <div className="p-4 space-y-2">
                   <label htmlFor="st-suspend-whitelist" className="text-[13px] font-medium block">
@@ -1146,6 +1240,121 @@ export function OptionsApp({
                   onCheckedChange={(v) => void patchSettings({ autoTabUngroupSingle: v })}
                 />
               </SettingRow>
+              <SettingRow title="Auto-collapse unfocused Tab Groups">
+                <RowSwitch
+                  checked={settings.autoCollapseUnfocusedGroups}
+                  onCheckedChange={(v) => void patchSettings({ autoCollapseUnfocusedGroups: v })}
+                />
+              </SettingRow>
+              <SettingRow title="Auto-activate a tab when expanding a collapsed Tab Group">
+                <RowSwitch
+                  checked={settings.autoActivateTabInFocusedGroup}
+                  onCheckedChange={(v) => void patchSettings({ autoActivateTabInFocusedGroup: v })}
+                />
+              </SettingRow>
+              <SettingRow
+                title="Max loose tabs per window (0 = unlimited)"
+                description="Automatically move newly opened tabs into a new window when a window exceeds this limit."
+              >
+                <RowInput
+                  type="number"
+                  min={0}
+                  max={200}
+                  value={String(settings.tabLimitPerWindow)}
+                  onChange={(e) => void patchSettings({ tabLimitPerWindow: Math.max(0, Math.min(200, Number(e.target.value) || 0)) })}
+                />
+              </SettingRow>
+              <SettingRow
+                title="Strip tracking parameters (utm_*, fbclid, gclid) when deduplicating"
+              >
+                <RowSwitch
+                  checked={settings.dedupeStripTrackingParams}
+                  onCheckedChange={(v) => void patchSettings({ dedupeStripTrackingParams: v })}
+                />
+              </SettingRow>
+              <SettingRow
+                title="Prevent opening duplicate tabs automatically"
+                description="Focus the existing open tab and close the duplicate when navigating to an already-open URL."
+              >
+                <RowSwitch
+                  checked={settings.preventDuplicateTabs}
+                  onCheckedChange={(v) => void patchSettings({ preventDuplicateTabs: v })}
+                />
+              </SettingRow>
+              <SettingRow
+                title="Include browser history in unified search"
+                description="Requires optional history permission to surface recent browser history alongside tabs and sessions."
+              >
+                <RowSwitch
+                  checked={settings.searchIncludeHistory}
+                  onCheckedChange={async (v) => {
+                    if (v && !(await ensureOptionalPermission({ permissions: ["history"] }))) {
+                      notify("History permission was not granted.");
+                      return;
+                    }
+                    await patchSettings({ searchIncludeHistory: v });
+                  }}
+                />
+              </SettingRow>
+              <div className="p-4 space-y-2 border-t border-[var(--st-border)]">
+                <label htmlFor="st-regex-group-rules" className="text-[13px] font-medium block">
+                  Custom Regex Tab Group Rules (one per line: pattern =&gt; Group Title)
+                </label>
+                <BufferedTextarea
+                  id="st-regex-group-rules"
+                  value={(settings.regexGroupRules || []).map((r) => `${r.pattern} => ${r.title}`).join("\n")}
+                  onCommit={(val) =>
+                    void patchSettings({
+                      regexGroupRules: val
+                        .split(/\r?\n/)
+                        .map((line) => line.trim())
+                        .filter(Boolean)
+                        .map((line) => {
+                          const [pattern, title] = line.split("=>").map((s) => s.trim());
+                          return pattern && title ? { pattern, title } : null;
+                        })
+                        .filter((r): r is { pattern: string; title: string } => Boolean(r)),
+                    })
+                  }
+                  rows={3}
+                  placeholder="github\\.com/my-org => Work"
+                  className="text-[12px]"
+                />
+              </div>
+              <div className="p-4 space-y-2 border-t border-[var(--st-border)]">
+                <label htmlFor="st-dedupe-url-rules" className="text-[13px] font-medium block">
+                  Per-URL-Prefix Dedupe Rules (one per line: prefix | ignoreQuery | ignoreHash)
+                </label>
+                <BufferedTextarea
+                  id="st-dedupe-url-rules"
+                  value={(settings.dedupeUrlRules || [])
+                    .map((r) => [r.prefix, r.ignoreQuery ? "ignoreQuery" : "", r.ignoreHash ? "ignoreHash" : ""].filter(Boolean).join(" | "))
+                    .join("\n")}
+                  onCommit={(val) =>
+                    void patchSettings({
+                      dedupeUrlRules: val
+                        .split(/\r?\n/)
+                        .map((line) => line.trim())
+                        .filter(Boolean)
+                        .map((line) => {
+                          const parts = line.split("|").map((s) => s.trim());
+                          const prefix = parts[0];
+                          if (!prefix) return null;
+                          const flags = new Set(parts.slice(1).map((f) => f.toLowerCase()));
+                          return {
+                            prefix,
+                            ignoreQuery: flags.has("ignorequery"),
+                            ignoreHash: flags.has("ignorehash"),
+                          };
+                        })
+                        .filter((r): r is NonNullable<typeof r> => Boolean(r)),
+                    })
+                  }
+                  rows={3}
+                  placeholder="https://docs.example.com/ | ignoreQuery | ignoreHash"
+                  className="text-[12px]"
+                />
+              </div>
               <SettingRow title="Default color for auto-grouped tabs">
                 <RowSelect
                   value={settings.autoTabGroupColor}
@@ -1392,7 +1601,7 @@ export function OptionsApp({
                 )}
                 <SettingRow
                   title="Backup schedule"
-                  description="Automatically saves TabVault backup files into your Downloads folder."
+                  description="Automatically saves Kibo backup files into your Downloads folder."
                 >
                   <RowSelect
                     value={settings.localBackupSchedule}
@@ -1422,13 +1631,13 @@ export function OptionsApp({
                   <BufferedInput
                     value={settings.localBackupFolder}
                     onCommit={(val) => void patchSettings({ localBackupFolder: val })}
-                    placeholder="TabVault"
+                    placeholder="Kibo"
                     className="w-48"
                   />
                 </SettingRow>
                 <SettingRow
                   title="Save each named session as its own file"
-                  description="Otherwise writes one combined TabVault backup file."
+                  description="Otherwise writes one combined Kibo backup file."
                 >
                   <RowSwitch
                     checked={settings.localBackupIndividual}
@@ -1462,7 +1671,7 @@ export function OptionsApp({
                 </SettingRow>
                 <SettingRow
                   title="Back up collections into Chrome Bookmarks"
-                  description="Copies your collections as folders inside Other Bookmarks > TabVault so they sync with your browser and appear in address-bar search. One-way mirror: edits made in Chrome Bookmarks are overwritten on next sync."
+                  description="Copies your collections as folders inside Other Bookmarks > Kibo so they sync with your browser and appear in address-bar search. One-way mirror: edits made in Chrome Bookmarks are overwritten on next sync."
                 >
                   <RowSwitch
                     checked={settings.mirrorToBookmarks}
@@ -1673,7 +1882,7 @@ export function OptionsApp({
                 {settings.driveEncryptE2E && (
                   <div className="px-4 py-3 bg-[var(--st-warn-bg)]/70 text-[12px] text-[var(--st-warn-ink)] space-y-1">
                     <div>
-                      <strong>No password reset:</strong> TabVault cannot recover or reset this password. Save it
+                      <strong>No password reset:</strong> Kibo cannot recover or reset this password. Save it
                       in a password manager before syncing—without it, encrypted backups on Google Drive cannot be
                       unlocked.
                     </div>
@@ -1763,7 +1972,7 @@ export function OptionsApp({
               </SettingRow>
               <SettingRow
                 title="Private / Incognito windows"
-                description="Choose how TabVault handles tabs opened in private windows."
+                description="Choose how Kibo handles tabs opened in private windows."
               >
                 <RowSelect
                   value={settings.incognitoPolicy}
@@ -1846,7 +2055,7 @@ export function OptionsApp({
                 </SettingRow>
                 <SettingRow
                   title="Import Chrome Reading List"
-                  description="Bring your saved Chrome Reading List links into TabVault as a Collection."
+                  description="Bring your saved Chrome Reading List links into Kibo as a Collection."
                 >
                   <Button
                     variant="outline"
@@ -1875,7 +2084,7 @@ export function OptionsApp({
 
               <Card title="Settings Backup & Reset">
                 <SettingRow
-                  title="Export TabVault settings to a file"
+                  title="Export Kibo settings to a file"
                   description="Downloads your preferences as JSON (excludes OAuth secrets)."
                 >
                   <Button
@@ -1883,7 +2092,7 @@ export function OptionsApp({
                     onClick={() => {
                       const { driveClientSecret: _omitSecret, ...safeSettings } = settings;
                       triggerTextDownload(
-                        "tabvault-settings.json",
+                        "kibo-settings.json",
                         JSON.stringify({ ...safeSettings, driveClientSecret: "" }, null, 2)
                       );
                       notify("Settings exported (Google Client Secret omitted for security).");
@@ -1894,7 +2103,7 @@ export function OptionsApp({
                   </Button>
                 </SettingRow>
                 <SettingRow
-                  title="Import TabVault settings from a file"
+                  title="Import Kibo settings from a file"
                   description="Restores preferences from a previously exported settings JSON file."
                 >
                   <label className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md border border-[var(--st-border)] bg-[var(--st-surface)] text-[13px] font-medium hover:bg-[var(--st-subtle)] cursor-pointer">
@@ -1913,7 +2122,7 @@ export function OptionsApp({
                             const parsed = JSON.parse(String(reader.result || "{}"));
                             const sanitized = sanitizeSettingsPatch(parsed);
                             if (Object.keys(sanitized).length === 0) {
-                              notify("That file does not contain valid TabVault settings.");
+                              notify("That file does not contain valid Kibo settings.");
                               return;
                             }
                             if (sanitized.driveClientSecret === "" && settings.driveClientSecret) {
@@ -1921,13 +2130,54 @@ export function OptionsApp({
                             }
                             await patchSettings(sanitized, "Settings imported.");
                           } catch {
-                            notify("That file does not contain valid TabVault settings.");
+                            notify("That file does not contain valid Kibo settings.");
                           }
                         };
                         reader.readAsText(file);
                       }}
                     />
                   </label>
+                </SettingRow>
+                <SettingRow
+                  title="Export or import extension settings"
+                  description="Save or restore your Kibo preferences as a standalone JSON file."
+                >
+                  <div className="flex items-center gap-2">
+                    <Button
+                      variant="outline"
+                      onClick={() => {
+                        triggerTextDownload(`kibo-settings-${new Date().toISOString().slice(0, 10)}.json`, exportSettingsJson(settings));
+                        notify("Settings exported.");
+                      }}
+                    >
+                      <Download className="w-4 h-4" />
+                      Export Settings
+                    </Button>
+                    <label className="inline-flex items-center gap-1.5 h-8 px-3 rounded-md border border-[var(--st-border)] bg-[var(--st-surface)] hover:bg-[var(--st-subtle)] text-[12px] font-medium cursor-pointer">
+                      <Upload className="w-4 h-4" />
+                      Import Settings
+                      <input
+                        type="file"
+                        accept=".json,application/json"
+                        className="sr-only"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = "";
+                          if (!file) return;
+                          const reader = new FileReader();
+                          reader.onload = () => {
+                            try {
+                              const patch = parseSettingsJson(String(reader.result || ""), DEFAULT_SETTINGS);
+                              void patchSettings(patch, "Settings imported.");
+                            } catch (err) {
+                              notify(String((err as Error)?.message || "Invalid settings file."));
+                            }
+                          };
+                          reader.readAsText(file);
+                        }}
+                      />
+                    </label>
+                  </div>
                 </SettingRow>
                 <SettingRow
                   title="Reset all preferences to defaults"

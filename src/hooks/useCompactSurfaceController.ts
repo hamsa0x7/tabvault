@@ -25,9 +25,11 @@ export function useCompactSurfaceController(opts: {
   const [activeHitIdx, setActiveHitIdx] = useState(0);
   const [pendingSwitchCol, setPendingSwitchCol] = useState<CollectionRecord | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [canUndoAutoGroup, setCanUndoAutoGroup] = useState(false);
+  const [windowMeta, setWindowMeta] = useState<Record<string, { name?: string; color?: string }>>({});
   const [tipDismissed, setTipDismissed] = useState(() => {
     try {
-      return localStorage.getItem("tabvault:tipDismissed") === "1";
+      return localStorage.getItem("kibo:tipDismissed") === "1";
     } catch {
       return false;
     }
@@ -45,22 +47,35 @@ export function useCompactSurfaceController(opts: {
   const dismissTip = useCallback(() => {
     setTipDismissed(true);
     try {
-      localStorage.setItem("tabvault:tipDismissed", "1");
+      localStorage.setItem("kibo:tipDismissed", "1");
     } catch {
       /* ignore */
     }
   }, []);
 
   const pendingRefreshRef = useRef<Promise<void> | null>(null);
+
+  useEffect(() => {
+    const take = (window as unknown as { takeEarlyKeys?: () => string }).takeEarlyKeys;
+    if (typeof take === "function") {
+      const early = take();
+      if (early) {
+        setQuery(early);
+        searchInputRef.current?.focus();
+      }
+    }
+  }, []);
+
   const refresh = useCallback(() => {
     if (pendingRefreshRef.current) return pendingRefreshRef.current;
     const promise = (async () => {
       try {
-        const [st, wins, list, cols] = await Promise.all([
+        const [st, wins, list, cols, wMeta] = await Promise.all([
           sendBg<AppStateSummary>("state"),
           sendBg<SavedWindow[]>("getOpenWindows"),
           sendBg<SnapshotMeta[]>("listSnapshots"),
           sendBg<CollectionRecord[]>("listCollections"),
+          sendBg<Record<string, { name?: string; color?: string }>>("getWindowMeta").catch(() => ({})),
         ]);
         if (st.recovery) {
           const checked = await sendBg("checkRecoveryNow");
@@ -70,6 +85,7 @@ export function useCompactSurfaceController(opts: {
         setOpenWindows(wins);
         setMetas(list);
         setCollections(cols);
+        setWindowMeta(wMeta);
         applyTheme(st.settings.theme);
       } finally {
         pendingRefreshRef.current = null;
@@ -95,9 +111,9 @@ export function useCompactSurfaceController(opts: {
       }
     };
     const listener = (msg: { type?: string; message?: string }) => {
-      if (msg?.type === "tabvault:updated") {
+      if (msg?.type === "kibo:updated") {
         scheduleRefresh();
-      } else if (msg?.type === "tabvault:toast" && msg.message) {
+      } else if (msg?.type === "kibo:toast" && msg.message) {
         showToast(msg.message);
       }
     };
@@ -241,11 +257,21 @@ export function useCompactSurfaceController(opts: {
     [pendingSwitchCol, refresh, showToast]
   );
 
+  const undoAutoGroup = useCallback(async () => {
+    const res = await sendBg("undoLastAutoGroup").catch(() => ({ restored: false }));
+    setCanUndoAutoGroup(false);
+    if (res.restored) {
+      showToast("Reverted last tab grouping.");
+      await refresh();
+    }
+  }, [refresh, showToast]);
+
   return {
     state,
     openWindows,
     metas,
     collections,
+    windowMeta,
     query,
     setQuery,
     searchSource,
@@ -259,6 +285,9 @@ export function useCompactSurfaceController(opts: {
     confirmSwitchSpace,
     toast,
     showToast,
+    canUndoAutoGroup,
+    setCanUndoAutoGroup,
+    undoAutoGroup,
     tipDismissed,
     dismissTip,
     searchInputRef,

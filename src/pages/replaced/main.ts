@@ -18,7 +18,7 @@ const params = new URLSearchParams(hash);
 const targetUrl = params.get("url") || "";
 const title = params.get("title") || targetUrl || "Restricted page";
 
-document.title = `${title} — TabVault`;
+document.title = `${title} — Kibo`;
 const titleEl = document.getElementById("title");
 const urlInput = document.getElementById("urlInput") as HTMLInputElement | null;
 const copyBtn = document.getElementById("copyBtn") as HTMLButtonElement | null;

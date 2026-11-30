@@ -1,4 +1,4 @@
-TabVault Third-Party Open Source Notices
+Kibo Third-Party Open Source Notices
 ============================================
 
 This bundle includes the following third-party open-source packages and fonts:

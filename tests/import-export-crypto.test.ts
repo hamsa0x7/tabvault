@@ -34,7 +34,7 @@ const sampleSnapshot: SessionSnapshot = {
 };
 
 describe("import & export interoperability", () => {
-  it("round-trips SmartTabber JSON and preserves metadata and collections", () => {
+  it("round-trips Kibo JSON and preserves metadata and collections", () => {
     const sampleCollection: CollectionRecord = {
       id: "col-1",
       parentFolderId: null,
@@ -62,7 +62,7 @@ describe("import & export interoperability", () => {
 
     const json = exportAsJson([sampleSnapshot], [sampleCollection]);
     const parsed = detectAndParseImport(json);
-    expect(parsed.source).toBe("tabvault");
+    expect(parsed.source).toBe("kibo");
     expect(parsed.sessions).toHaveLength(1);
     expect(parsed.sessions[0].name).toBe("Work Research");
     expect(parsed.sessions[0].windows[0].tabs).toHaveLength(2);
@@ -256,9 +256,9 @@ describe("import & export interoperability", () => {
 
 describe("client-side backup encryption", () => {
   it("encrypts and decrypts payloads with AES-GCM-256 and rejects wrong passwords", async () => {
-    const payload = JSON.stringify({ hello: "smarttabber", tabs: 42 });
+    const payload = JSON.stringify({ hello: "kibo", tabs: 42 });
     const env = await encryptPayload(payload, "correct-horse-battery");
-    expect(env.format).toBe("tabvault-encrypted");
+    expect(env.format).toBe("kibo-encrypted");
 
     const decrypted = await decryptPayload(env, "correct-horse-battery");
     expect(decrypted).toBe(payload);
@@ -273,8 +273,8 @@ describe("client-side backup encryption", () => {
     expect(evaluatePasswordStrength("twelveletter").level).toBe("good");
     expect(evaluatePasswordStrength("correct horse battery staple").level).toBe("strong");
 
-    expect(isEncryptedBackupText(JSON.stringify({ format: "tabvault-encrypted", version: 1 }))).toBe(true);
-    expect(isEncryptedBackupText(JSON.stringify({ format: "tabvault", version: 1 }))).toBe(false);
+    expect(isEncryptedBackupText(JSON.stringify({ format: "kibo-encrypted", version: 1 }))).toBe(true);
+    expect(isEncryptedBackupText(JSON.stringify({ format: "kibo", version: 1 }))).toBe(false);
     expect(isEncryptedBackupText("https://example.com")).toBe(false);
   });
 });

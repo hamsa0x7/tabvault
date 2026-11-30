@@ -129,7 +129,7 @@ export function OnboardingCard({
       }
       await sendBg("setSettings", { patch: { mirrorToBookmarks: true } });
       await onRefresh?.();
-      onToast?.("Collections mirrored to Other Bookmarks > TabVault (syncs via your Chrome profile)");
+      onToast?.("Collections mirrored to Other Bookmarks > Kibo (syncs via your Chrome profile)");
     } catch (err) {
       onToast?.(String((err as Error)?.message || err));
     } finally {
@@ -148,7 +148,7 @@ export function OnboardingCard({
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-start gap-2.5 min-w-0">
           {!isCompact && (
-            <img src="icons/logo.svg" alt="TabVault" className="w-7 h-7 rounded-md shrink-0 mt-0.5" />
+            <img src="icons/logo.svg" alt="Kibo" className="w-7 h-7 rounded-md shrink-0 mt-0.5" />
           )}
           <div className="min-w-0 space-y-0.5">
             <div className="flex items-center gap-2 flex-wrap">
@@ -157,7 +157,7 @@ export function OnboardingCard({
                   ? "You’re all set"
                   : isCompact
                     ? "Auto-save is protecting your tabs"
-                    : "Welcome to TabVault — your tabs are auto-protected"}
+                    : "Welcome to Kibo — your tabs are auto-protected"}
               </h2>
               <span className="text-[10.5px] font-semibold tabular-nums px-1.5 py-0.5 rounded-full bg-[var(--st-surface)] border border-[var(--st-border)] text-[var(--st-accent)]">
                 {progress.completedCount}/{progress.totalCount}
@@ -302,7 +302,7 @@ export function OnboardingCard({
               size="sm"
               variant="outline"
               disabled={busyMobile || (mirrorToBookmarks && bookmarksGranted)}
-              data-tip="One-way mirror to Other Bookmarks > TabVault (syncs to Chrome Mobile via your Chrome profile)"
+              data-tip="One-way mirror to Other Bookmarks > Kibo (syncs to Chrome Mobile via your Chrome profile)"
               onClick={() => void handleEnableMobileSync()}
             >
               {mirrorToBookmarks && bookmarksGranted ? (

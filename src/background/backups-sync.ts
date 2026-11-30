@@ -37,7 +37,9 @@ export {
 // Google Drive AppData Sync via OAuth2 PKCE (Brave + Chrome compatible)
 // ============================================================================
 const DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/userinfo.email";
-const DRIVE_BACKUP_FILE = "tabvault-cloud-sync.json";
+const DRIVE_BACKUP_FILE = "kibo-cloud-sync.json";
+const LEGACY_DRIVE_BACKUP_FILE = "tabvault-cloud-sync.json";
+const DRIVE_FILES_QUERY = `(name='${DRIVE_BACKUP_FILE}' or name='${LEGACY_DRIVE_BACKUP_FILE}') and trashed=false`;
 
 async function fetchWithTimeout(input: string, init: RequestInit = {}, timeoutMs = 15_000): Promise<Response> {
   const controller = new AbortController();
@@ -280,12 +282,15 @@ export async function getDriveBackupInfo(): Promise<{
 }> {
   const token = await getValidAccessToken();
   const res = await fetchWithTimeout(
-    `https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=${encodeURIComponent(`name='${DRIVE_BACKUP_FILE}' and trashed=false`)}&fields=files(id,name,size,modifiedTime)`,
+    `https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=${encodeURIComponent(DRIVE_FILES_QUERY)}&fields=files(id,name,size,modifiedTime)`,
     { headers: { Authorization: `Bearer ${token}` } }
   );
   if (!res.ok) throw new Error("Couldn't inspect Google Drive backup.");
   const json = (await res.json()) as { files?: Array<{ id: string; name?: string; size?: string; modifiedTime?: string }> };
-  const f = json.files?.[0];
+  const files = (json.files || []).sort(
+    (a, b) => Date.parse(b.modifiedTime || "") - Date.parse(a.modifiedTime || "")
+  );
+  const f = files[0];
   if (!f) return { exists: false };
   return {
     exists: true,
@@ -409,24 +414,29 @@ async function runDriveSyncNow(password?: string): Promise<{ uploaded: number; i
     const localTombstones = await getSyncTombstones();
     const mergedTombstones: Record<string, number> = { ...localTombstones };
 
-    // 1. Find existing sync file in appDataFolder
+    // 1. Find existing sync file in appDataFolder (preferring kibo-cloud-sync.json, falling back to legacy)
     const listRes = await fetchWithTimeout(
-      `https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=${encodeURIComponent(`name='${DRIVE_BACKUP_FILE}' and trashed=false`)}&fields=files(id,name,modifiedTime)`,
+      `https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=${encodeURIComponent(DRIVE_FILES_QUERY)}&fields=files(id,name,modifiedTime)`,
       { headers: { Authorization: `Bearer ${token}` } }
     );
     if (!listRes.ok) throw new Error("Couldn't access your Google Drive backup folder. Try signing in again.");
-    const listJson = (await listRes.json()) as { files: Array<{ id: string }> };
-    const existingFileId = listJson.files?.[0]?.id;
+    const listJson = (await listRes.json()) as { files: Array<{ id: string; name?: string; modifiedTime?: string }> };
+    const files = (listJson.files || []).sort(
+      (a, b) => Date.parse(a.modifiedTime || "") - Date.parse(b.modifiedTime || "")
+    );
+    const existingFileId = (files.find((x) => x.name === DRIVE_BACKUP_FILE) || files[0])?.id;
 
     let imported = 0;
-    if (existingFileId) {
-      const dlRes = await fetchWithTimeout(`https://www.googleapis.com/drive/v3/files/${existingFileId}?alt=media`, {
+    for (const file of files) {
+      const dlRes = await fetchWithTimeout(`https://www.googleapis.com/drive/v3/files/${file.id}?alt=media`, {
         headers: { Authorization: `Bearer ${token}` },
       });
-      if (dlRes.ok) {
+      if (!dlRes.ok) {
+        throw new Error("Couldn't download Google Drive backup. Try syncing again.");
+      }
         let text = await dlRes.text();
         const maybeJson = JSON.parse(text) as EncryptedEnvelope | RemoteSyncPayload;
-        if ("format" in maybeJson && (maybeJson.format === "tabvault-encrypted" || maybeJson.format === "smarttabber-encrypted")) {
+        if ("format" in maybeJson && (maybeJson.format === "kibo-encrypted" || maybeJson.format === "tabvault-encrypted" || maybeJson.format === "smarttabber-encrypted")) {
           if (!effectivePassword) throw new Error("Backup password required to unlock Google Drive data");
           try {
             text = await decryptPayload(maybeJson, effectivePassword);
@@ -451,7 +461,9 @@ async function runDriveSyncNow(password?: string): Promise<{ uploaded: number; i
         }
         if (snapsToDelete.length) {
           await deleteSnapshots(snapsToDelete);
-          await recordSyncTombstones(snapsToDelete);
+          for (const snapId of snapsToDelete) {
+            await recordSyncTombstones([snapId], mergedTombstones[snapId]);
+          }
         }
         for (const lc of localCols) {
           const delTs = mergedTombstones[lc.id];
@@ -497,7 +509,6 @@ async function runDriveSyncNow(password?: string): Promise<{ uploaded: number; i
           await chrome.storage.local.set({ settingsUpdatedAt: localSettingsUpdatedAt }).catch(() => {});
           imported++;
         }
-      }
     }
 
     // 2. Upload merged state (keeping 90 days of deletion tombstones)
@@ -513,7 +524,7 @@ async function runDriveSyncNow(password?: string): Promise<{ uploaded: number; i
     const allCols = await getAllCollections();
 
     let bodyStr = JSON.stringify({
-      format: "tabvault",
+      format: "kibo",
       version: 1,
       exportedAt: new Date().toISOString(),
       sessions: toUploadSnaps,
@@ -528,7 +539,7 @@ async function runDriveSyncNow(password?: string): Promise<{ uploaded: number; i
       bodyStr = JSON.stringify(await encryptPayload(bodyStr, effectivePassword));
     }
 
-    const boundary = "tabvault_" + uid();
+    const boundary = "kibo_" + uid();
     const metadata = JSON.stringify({
       name: DRIVE_BACKUP_FILE,
       ...(existingFileId ? {} : { parents: ["appDataFolder"] }),
@@ -567,7 +578,7 @@ export async function importFromRawText(rawText: string, password?: string) {
   let isEncrypted = false;
   try {
     const parsed = JSON.parse(rawText) as EncryptedEnvelope;
-    if (parsed?.format === "tabvault-encrypted" || parsed?.format === "smarttabber-encrypted") {
+    if (parsed?.format === "kibo-encrypted" || parsed?.format === "tabvault-encrypted" || parsed?.format === "smarttabber-encrypted") {
       isEncrypted = true;
       if (!password) throw new Error("Password required for encrypted backup file");
       text = await decryptPayload(parsed, password);
@@ -636,7 +647,7 @@ export async function importFromRawText(rawText: string, password?: string) {
     tabsAdded += tabCount;
   }
 
-  // Import SmartTabber backup collections (folders first so parentFolderId links stay valid)
+  // Import Kibo backup collections (folders first so parentFolderId links stay valid)
   let colsAdded = 0;
   const existingColById = new Map(existingCols.map((c) => [c.id, c]));
   const orderedCols = [
