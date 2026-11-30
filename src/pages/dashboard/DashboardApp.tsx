@@ -93,6 +93,48 @@ export function DashboardApp() {
   const [selectedOpenTabKeys, setSelectedOpenTabKeys] = useState<Set<string>>(new Set());
   const [targetCollectionForSelected, setTargetCollectionForSelected] = useState<string>("");
   const [dragOverCollectionsNav, setDragOverCollectionsNav] = useState(false);
+  const lastCheckedIdRef = useRef<string | null>(null);
+  const shiftHeldRef = useRef(false);
+  const [localStats, setLocalStats] = useState<{ tabsSavedCount: number; tabsSuspendedCount: number; dupesClosedCount: number } | null>(null);
+
+  useEffect(() => {
+    void sendBg<{ tabsSavedCount: number; tabsSuspendedCount: number; dupesClosedCount: number }>("getLocalStats")
+      .then(setLocalStats)
+      .catch(() => {});
+  }, [ctrl.snapshots.length, ctrl.collections.length]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      shiftHeldRef.current = e.shiftKey;
+    };
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("keyup", onKey, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("keyup", onKey, true);
+    };
+  }, []);
+
+  const toggleRangeSelect = (orderedIds: string[], id: string, checked: boolean) => {
+    const anchor = lastCheckedIdRef.current;
+    lastCheckedIdRef.current = id;
+    ctrl.setCheckedIds((prev) => {
+      const next = new Set(prev);
+      if (shiftHeldRef.current && anchor && orderedIds.includes(anchor) && orderedIds.includes(id)) {
+        const a = orderedIds.indexOf(anchor);
+        const b = orderedIds.indexOf(id);
+        const [start, end] = a <= b ? [a, b] : [b, a];
+        for (let i = start; i <= end; i++) {
+          if (checked) next.add(orderedIds[i]);
+          else next.delete(orderedIds[i]);
+        }
+      } else {
+        if (checked) next.add(id);
+        else next.delete(id);
+      }
+      return next;
+    });
+  };
   const searchRef = useRef<HTMLInputElement>(null);
   const namedCount = useMemo(
     () => ctrl.snapshots.filter((s) => s.kind === "named" || s.kind === "imported").length,
@@ -711,6 +753,9 @@ export function DashboardApp() {
                         <h1 className="text-[16px] font-bold tracking-tight">Current Session</h1>
                         <p className="text-[12px] text-[var(--st-muted)] tabular-nums">
                           {plural(openWindows.length, "open window")} · {plural(state?.counts.openTabs ?? 0, "tab")}
+                          {localStats && (localStats.tabsSavedCount + localStats.tabsSuspendedCount + localStats.dupesClosedCount > 0)
+                            ? ` · ${localStats.tabsSavedCount} saved · ${localStats.tabsSuspendedCount} slept · ${localStats.dupesClosedCount} dupes closed`
+                            : ""}
                         </p>
                       </div>
                       <Button
@@ -1444,14 +1489,13 @@ export function DashboardApp() {
                               <Checkbox
                                 ariaLabel={`Select ${s.name || "saved session"}`}
                                 checked={ctrl.checkedIds.has(s.id)}
-                                onCheckedChange={(v) => {
-                                  ctrl.setCheckedIds((prev) => {
-                                    const next = new Set(prev);
-                                    if (v) next.add(s.id);
-                                    else next.delete(s.id);
-                                    return next;
-                                  });
-                                }}
+                                onCheckedChange={(v) =>
+                                  toggleRangeSelect(
+                                    displayedSavedSnapshots.map((x) => x.id),
+                                    s.id,
+                                    Boolean(v)
+                                  )
+                                }
                               />
                               <button
                                 type="button"
@@ -1677,14 +1721,13 @@ export function DashboardApp() {
                                   <Checkbox
                                     ariaLabel={`Select ${s.name || "auto-save"}`}
                                     checked={ctrl.checkedIds.has(s.id)}
-                                    onCheckedChange={(v) => {
-                                      ctrl.setCheckedIds((prev) => {
-                                        const next = new Set(prev);
-                                        if (v) next.add(s.id);
-                                        else next.delete(s.id);
-                                        return next;
-                                      });
-                                    }}
+                                    onCheckedChange={(v) =>
+                                      toggleRangeSelect(
+                                        visibleSnapshots.map((x) => x.id),
+                                        s.id,
+                                        Boolean(v)
+                                      )
+                                    }
                                   />
                                   <button
                                     type="button"

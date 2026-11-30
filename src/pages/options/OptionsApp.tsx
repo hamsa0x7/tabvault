@@ -1296,6 +1296,65 @@ export function OptionsApp({
                   }}
                 />
               </SettingRow>
+              <div className="p-4 space-y-2 border-t border-[var(--st-border)]">
+                <label htmlFor="st-regex-group-rules" className="text-[13px] font-medium block">
+                  Custom Regex Tab Group Rules (one per line: pattern =&gt; Group Title)
+                </label>
+                <BufferedTextarea
+                  id="st-regex-group-rules"
+                  value={(settings.regexGroupRules || []).map((r) => `${r.pattern} => ${r.title}`).join("\n")}
+                  onCommit={(val) =>
+                    void patchSettings({
+                      regexGroupRules: val
+                        .split(/\r?\n/)
+                        .map((line) => line.trim())
+                        .filter(Boolean)
+                        .map((line) => {
+                          const [pattern, title] = line.split("=>").map((s) => s.trim());
+                          return pattern && title ? { pattern, title } : null;
+                        })
+                        .filter((r): r is { pattern: string; title: string } => Boolean(r)),
+                    })
+                  }
+                  rows={3}
+                  placeholder="github\\.com/my-org => Work"
+                  className="text-[12px]"
+                />
+              </div>
+              <div className="p-4 space-y-2 border-t border-[var(--st-border)]">
+                <label htmlFor="st-dedupe-url-rules" className="text-[13px] font-medium block">
+                  Per-URL-Prefix Dedupe Rules (one per line: prefix | ignoreQuery | ignoreHash)
+                </label>
+                <BufferedTextarea
+                  id="st-dedupe-url-rules"
+                  value={(settings.dedupeUrlRules || [])
+                    .map((r) => [r.prefix, r.ignoreQuery ? "ignoreQuery" : "", r.ignoreHash ? "ignoreHash" : ""].filter(Boolean).join(" | "))
+                    .join("\n")}
+                  onCommit={(val) =>
+                    void patchSettings({
+                      dedupeUrlRules: val
+                        .split(/\r?\n/)
+                        .map((line) => line.trim())
+                        .filter(Boolean)
+                        .map((line) => {
+                          const parts = line.split("|").map((s) => s.trim());
+                          const prefix = parts[0];
+                          if (!prefix) return null;
+                          const flags = new Set(parts.slice(1).map((f) => f.toLowerCase()));
+                          return {
+                            prefix,
+                            ignoreQuery: flags.has("ignorequery"),
+                            ignoreHash: flags.has("ignorehash"),
+                          };
+                        })
+                        .filter((r): r is NonNullable<typeof r> => Boolean(r)),
+                    })
+                  }
+                  rows={3}
+                  placeholder="https://docs.example.com/ | ignoreQuery | ignoreHash"
+                  className="text-[12px]"
+                />
+              </div>
               <SettingRow title="Default color for auto-grouped tabs">
                 <RowSelect
                   value={settings.autoTabGroupColor}

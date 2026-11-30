@@ -24,6 +24,7 @@ import {
 } from "../../hooks/useDashboardController.ts";
 import { formatTabDisplayUrl, isRestorable } from "../../shared/core.ts";
 import { formatAgo, formatTimestamp, plural } from "../../shared/format.ts";
+import { exportAsRichHtmlClipboard } from "../../shared/import-export.ts";
 import { sendBg } from "../../shared/rpc.ts";
 import type { Settings } from "../../shared/types.ts";
 import { CopyFormatButton, GROUP_DOT_COLORS } from "./dashboardUtils.tsx";
@@ -53,6 +54,7 @@ export function DashboardInspector({
 }) {
   const [editColTitle, setEditColTitle] = useState("");
   const [addUrlInput, setAddUrlInput] = useState("");
+  const [addNoteInput, setAddNoteInput] = useState("");
   const [editingColHeader, setEditingColHeader] = useState(false);
   const [addingToCol, setAddingToCol] = useState(false);
   const [editingSnapHeader, setEditingSnapHeader] = useState(false);
@@ -327,39 +329,92 @@ export function DashboardInspector({
                     Add
                   </Button>
                 </form>
-                <Button
-                  variant="outline"
-                  className="w-full h-7 text-[11px]"
-                  onClick={() => {
-                    const targetWin = ctrl.openWindows.find((w) => w.focused) || ctrl.openWindows[0];
-                    if (!targetWin?.tabs.length) {
-                      ctrl.notify("No open tabs to add.");
-                      return;
+                <div className="grid grid-cols-2 gap-1.5">
+                  <Button
+                    variant="outline"
+                    className="h-7 text-[11px]"
+                    onClick={() => {
+                      const targetWin = ctrl.openWindows.find((w) => w.focused) || ctrl.openWindows[0];
+                      if (!targetWin?.tabs.length) {
+                        ctrl.notify("No open tabs to add.");
+                        return;
+                      }
+                      const existingUrls = new Set(ctrl.selectedCollection!.items.map((i) => i.url));
+                      const additions = targetWin.tabs
+                        .filter((t) => !existingUrls.has(t.url))
+                        .map((t, idx) => ({
+                          id: `${Date.now().toString(36)}_${idx}`,
+                          url: t.url,
+                          title: t.title || t.url,
+                          favIconUrl: t.favIconUrl,
+                          pinned: t.pinned,
+                          addedAt: Date.now(),
+                        }));
+                      if (!additions.length) {
+                        ctrl.notify("All tabs from your current window are already here.");
+                        return;
+                      }
+                      void ctrl.handleUpdateCollection(
+                        { ...ctrl.selectedCollection!, items: [...ctrl.selectedCollection!.items, ...additions] },
+                        `Added ${plural(additions.length, "tab")} from open window.`
+                      );
+                    }}
+                  >
+                    <Plus className="w-3 h-3" />
+                    Add Open Tabs
+                  </Button>
+                  <Button
+                    variant="outline"
+                    className="h-7 text-[11px]"
+                    title="Merge current window tabs into this collection and close them"
+                    onClick={() =>
+                      void sendBg("mergeOpenTabsToCollection", {
+                        collectionId: ctrl.selectedCollection!.id,
+                        closeTabs: true,
+                      })
+                        .then((r) => {
+                          ctrl.notify(`Merged ${plural(r.added, "new tab")} (${plural(r.closed, "tab")} closed).`);
+                          return ctrl.loadAll();
+                        })
+                        .catch((e) => ctrl.notify(String((e as Error)?.message || e)))
                     }
-                    const existingUrls = new Set(ctrl.selectedCollection!.items.map((i) => i.url));
-                    const additions = targetWin.tabs
-                      .filter((t) => !existingUrls.has(t.url))
-                      .map((t, idx) => ({
-                        id: `${Date.now().toString(36)}_${idx}`,
-                        url: t.url,
-                        title: t.title || t.url,
-                        favIconUrl: t.favIconUrl,
-                        pinned: t.pinned,
-                        addedAt: Date.now(),
-                      }));
-                    if (!additions.length) {
-                      ctrl.notify("All tabs from your current window are already here.");
-                      return;
-                    }
+                  >
+                    Merge &amp; Close
+                  </Button>
+                </div>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const noteText = addNoteInput.trim();
+                    if (!noteText) return;
+                    const nextNote = {
+                      id: `${Date.now().toString(36)}_note`,
+                      itemType: "note" as const,
+                      url: "",
+                      title: noteText.slice(0, 120),
+                      notes: noteText.slice(0, 2000),
+                      addedAt: Date.now(),
+                    };
+                    setAddNoteInput("");
                     void ctrl.handleUpdateCollection(
-                      { ...ctrl.selectedCollection!, items: [...ctrl.selectedCollection!.items, ...additions] },
-                      `Added ${plural(additions.length, "tab")} from open window.`
+                      { ...ctrl.selectedCollection!, items: [...ctrl.selectedCollection!.items, nextNote] },
+                      "Added standalone note."
                     );
                   }}
+                  className="flex gap-1.5"
                 >
-                  <Plus className="w-3 h-3" />
-                  Add Current Window Tabs
-                </Button>
+                  <Input
+                    value={addNoteInput}
+                    onChange={(e) => setAddNoteInput(e.target.value)}
+                    placeholder="Add standalone note card..."
+                    aria-label="Add standalone note to collection"
+                    className="flex-1 h-7 text-[11.5px]"
+                  />
+                  <Button type="submit" variant="outline" className="h-7 px-2 text-[11px]">
+                    <StickyNote className="w-3 h-3" />
+                    Note
+                  </Button>
+                </form>
               </div>
             )}
             <div
@@ -455,14 +510,23 @@ export function DashboardInspector({
                         </span>
                         <button
                           type="button"
-                          onClick={() =>
+                          onClick={() => {
+                            if (item.itemType === "note" && !item.url) {
+                              ctrl.setEditingItemId(item.id);
+                              ctrl.setEditingItemNote(item.notes || "");
+                              return;
+                            }
                             void sendBg("openUrl", { url: item.url }).catch((err) =>
                               ctrl.notify(String((err as Error)?.message || err))
-                            )
-                          }
+                            );
+                          }}
                           className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
                         >
-                          <TabFavicon url={item.url} title={item.title} />
+                          {item.itemType === "note" ? (
+                            <StickyNote className="w-4 h-4 text-[var(--st-accent)] shrink-0" />
+                          ) : (
+                            <TabFavicon url={item.url} title={item.title} />
+                          )}
                           <div className="min-w-0 flex-1">
                             <div
                               className={cn(
@@ -474,6 +538,11 @@ export function DashboardInspector({
                               {item.title || item.url}
                             </div>
                             <div className="text-[11px] text-[var(--st-muted)] truncate flex items-center gap-1.5">
+                              {item.tags && item.tags.length > 0 && item.tags.map((tg) => (
+                                <span key={tg} className="px-1 rounded bg-[var(--st-subtle)] text-[10px] font-medium">
+                                  #{tg}
+                                </span>
+                              ))}
                               {item.groupTitle && (
                                 <span className="inline-flex items-center gap-1 px-1 py-0.2 rounded bg-[var(--st-subtle)] text-[10px]">
                                   <span
@@ -647,7 +716,7 @@ export function DashboardInspector({
                   onCopy={(mode, label) => void ctrl.handleCopyInspectorTabs(mode, label)}
                 />
               </div>
-              <div className="grid grid-cols-4 gap-1.5">
+              <div className="grid grid-cols-5 gap-1.5">
                 <Button
                   variant="outline"
                   className="px-2 text-[11.5px]"
@@ -672,6 +741,47 @@ export function DashboardInspector({
                 >
                   <Download className="w-3 h-3" />
                   Export
+                </Button>
+                <Button
+                  variant="outline"
+                  className="px-2 text-[11.5px]"
+                  title="Copy clickable links as Rich Text HTML for Word, Notion, or Docs"
+                  onClick={async () => {
+                    const tabs = flattenCollectionTabs(ctrl.selectedCollection!);
+                    if (!tabs.length) return;
+                    const html = exportAsRichHtmlClipboard([
+                      {
+                        id: ctrl.selectedCollection!.id,
+                        t: ctrl.selectedCollection!.updatedAt,
+                        updatedAt: ctrl.selectedCollection!.updatedAt,
+                        kind: "named",
+                        name: ctrl.selectedCollection!.title,
+                        runId: "",
+                        windows: [{ tabs }],
+                        windowCount: 1,
+                        tabCount: tabs.length,
+                        sig: "",
+                      },
+                    ]);
+                    const plain = tabs.map((t) => `${t.title || t.url} — ${t.url}`).join("\n");
+                    try {
+                      if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
+                        await navigator.clipboard.write([
+                          new ClipboardItem({
+                            "text/html": new Blob([html], { type: "text/html" }),
+                            "text/plain": new Blob([plain], { type: "text/plain" }),
+                          }),
+                        ]);
+                      } else {
+                        await navigator.clipboard.writeText(plain);
+                      }
+                      ctrl.notify(`Copied ${plural(tabs.length, "rich link")}.`);
+                    } catch {
+                      ctrl.notify("Clipboard write failed.");
+                    }
+                  }}
+                >
+                  Rich Copy
                 </Button>
                 <Button
                   variant="danger"
