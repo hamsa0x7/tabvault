@@ -107,11 +107,16 @@ export function DashboardApp() {
     const onKey = (e: KeyboardEvent) => {
       shiftHeldRef.current = e.shiftKey;
     };
+    const onBlur = () => {
+      shiftHeldRef.current = false;
+    };
     window.addEventListener("keydown", onKey, true);
     window.addEventListener("keyup", onKey, true);
+    window.addEventListener("blur", onBlur);
     return () => {
       window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("keyup", onKey, true);
+      window.removeEventListener("blur", onBlur);
     };
   }, []);
 
@@ -1723,7 +1728,7 @@ export function DashboardApp() {
                                     checked={ctrl.checkedIds.has(s.id)}
                                     onCheckedChange={(v) =>
                                       toggleRangeSelect(
-                                        visibleSnapshots.map((x) => x.id),
+                                        groupedHistory.flatMap(([, grp]) => grp.map((x) => x.id)),
                                         s.id,
                                         Boolean(v)
                                       )

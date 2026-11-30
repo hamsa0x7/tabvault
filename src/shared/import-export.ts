@@ -847,6 +847,9 @@ export function parseSettingsJson(rawText: string, defaults: Settings): Partial<
   const candidate = isRecord(parsed.settings) ? parsed.settings : parsed;
   const out: Partial<Settings> = {};
   for (const key of Object.keys(defaults) as Array<keyof Settings>) {
+    if (key === "driveClientSecret" && (typeof candidate[key] !== "string" || !candidate[key])) {
+      continue;
+    }
     if (Object.hasOwn(candidate, key) && candidate[key] !== undefined) {
       (out as Record<string, unknown>)[key] = candidate[key];
     }

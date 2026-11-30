@@ -51,6 +51,11 @@ export function SidePanelApp() {
   const [dupGroups, setDupGroups] = useState<DuplicateTabGroup[]>([]);
   const [editingWinName, setEditingWinName] = useState(false);
   const [winNameDraft, setWinNameDraft] = useState("");
+  const currentWinId = openWindows[Math.min(activeWinIdx, Math.max(0, openWindows.length - 1))]?.id;
+
+  useEffect(() => {
+    setEditingWinName(false);
+  }, [currentWinId]);
   const [formGuardDismissed, setFormGuardDismissed] = useState(() => {
     try {
       return localStorage.getItem("kibo:formGuardPromptDismissed") === "1";

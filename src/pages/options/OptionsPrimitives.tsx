@@ -173,10 +173,13 @@ export function BufferedTextarea({
   const [draft, setDraft] = useState(value);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const latestRef = useRef(draft);
+  const focusedRef = useRef(false);
 
   useEffect(() => {
-    setDraft(value);
-    latestRef.current = value;
+    if (!focusedRef.current) {
+      setDraft(value);
+      latestRef.current = value;
+    }
   }, [value]);
 
   useEffect(
@@ -198,6 +201,9 @@ export function BufferedTextarea({
     <Textarea
       {...props}
       value={draft}
+      onFocus={() => {
+        focusedRef.current = true;
+      }}
       onChange={(e) => {
         const next = e.target.value;
         setDraft(next);
@@ -208,7 +214,10 @@ export function BufferedTextarea({
           onCommit(next);
         }, 450);
       }}
-      onBlur={() => flush(latestRef.current)}
+      onBlur={() => {
+        focusedRef.current = false;
+        flush(latestRef.current);
+      }}
     />
   );
 }

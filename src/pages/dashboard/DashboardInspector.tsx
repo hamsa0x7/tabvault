@@ -395,11 +395,13 @@ export function DashboardInspector({
                       notes: noteText.slice(0, 2000),
                       addedAt: Date.now(),
                     };
-                    setAddNoteInput("");
-                    void ctrl.handleUpdateCollection(
-                      { ...ctrl.selectedCollection!, items: [...ctrl.selectedCollection!.items, nextNote] },
-                      "Added standalone note."
-                    );
+                    void ctrl
+                      .handleUpdateCollection(
+                        { ...ctrl.selectedCollection!, items: [...ctrl.selectedCollection!.items, nextNote] },
+                        "Added standalone note."
+                      )
+                      .then(() => setAddNoteInput(""))
+                      .catch(() => {});
                   }}
                   className="flex gap-1.5"
                 >
@@ -747,8 +749,11 @@ export function DashboardInspector({
                   className="px-2 text-[11.5px]"
                   title="Copy clickable links as Rich Text HTML for Word, Notion, or Docs"
                   onClick={async () => {
-                    const tabs = flattenCollectionTabs(ctrl.selectedCollection!);
-                    if (!tabs.length) return;
+                    const tabs = flattenCollectionTabs(ctrl.selectedCollection!).filter((t) => Boolean(t.url));
+                    if (!tabs.length) {
+                      ctrl.notify("No link URLs to copy.");
+                      return;
+                    }
                     const html = exportAsRichHtmlClipboard([
                       {
                         id: ctrl.selectedCollection!.id,
